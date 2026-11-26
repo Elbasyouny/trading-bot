@@ -358,6 +358,31 @@ def test_scheduled_live_run_needs_arming(tmp_path, monkeypatch):
     assert not lt.is_armed(config(cap=200.0))           # raising the cap needs arming again
 
 
+class RulesOnlyClient:
+    has_keys = True
+
+    def spot_rules(self, symbols):
+        return {"BTCUSDT": {"base": "BTC", "quote": "USDT", "step": "0.00001", "min_qty": 0.00001,
+                            "min_notional": 5.0, "trading": True}}
+
+
+def test_real_spot_fees_are_counted():
+    """The testnet charges no fees; real Binance takes 0.1%: in BTC on a buy, in USDT on a sell."""
+    cfg = config()
+    cfg["crypto"] = ["BTCUSDT"]
+    broker = lt.BinanceBroker(RulesOnlyClient(), cfg, testnet=True)
+    buy = broker._spot_fill("BTCUSDT", "BUY", {
+        "orderId": 1, "status": "FILLED", "executedQty": "0.00100", "cummulativeQuoteQty": "60.00",
+        "fills": [{"price": "60000", "qty": "0.00100", "commission": "0.000001", "commissionAsset": "BTC"}]})
+    assert buy.qty == pytest.approx(0.000999)            # the fee came out of the coins received
+    assert buy.value == pytest.approx(60.00) and buy.fee == pytest.approx(0.06)
+    sell = broker._spot_fill("BTCUSDT", "SELL", {
+        "orderId": 2, "status": "FILLED", "executedQty": "0.00099", "cummulativeQuoteQty": "59.40",
+        "fills": [{"price": "60000", "qty": "0.00099", "commission": "0.0594", "commissionAsset": "USDT"}]})
+    assert sell.qty == pytest.approx(0.00099)
+    assert sell.value == pytest.approx(59.40 - 0.0594)   # the fee came out of the dollars received
+
+
 def test_env_file_parsing(tmp_path):
     p = tmp_path / ".env"
     p.write_text('# comment\nBINANCE_API_KEY = "abc"\nBINANCE_API_SECRET=def\n\nOTHER\n', encoding="utf-8")
