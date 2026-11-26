@@ -4,13 +4,25 @@ A trend-following bot for US stocks/ETFs (exchange-traded funds) and a little cr
 traded through Binance. It runs on your own Windows PC. A local Llama model (through
 Ollama) will later read news headlines and can veto or resize buys, but never force one.
 
-**Where things stand:** Step 1 (backtester + unit tests) is done. Paper trading, the
-Llama news analyst, fine-tuning and live trading are Steps 2 to 5 (see the roadmap).
+**Where things stand:** Step 1 (backtester + unit tests) and Step 2 (paper trading) are
+done. The Llama news analyst, fine-tuning and live trading are Steps 3 to 5 (see the roadmap).
+
+## One-click launchers (double-click in Explorer)
+
+| File | What it does |
+|---|---|
+| `setup.bat` | One-time setup: creates `.venv`, installs the packages, runs the tests |
+| `run_backtest.bat` | Backtest on real prices, writes `results/` |
+| `paper_trade.bat` | Paper trading run now (catches up every finished day since the last run) |
+| `status.bat` | Both paper accounts at a glance. Downloads nothing, changes nothing |
+| `schedule_daily.bat` | Windows Task Scheduler task: paper trading every day at 08:00 Kuwait time, and as soon as possible after a missed start |
+| `unschedule.bat` | Removes that task (the paper accounts are kept) |
+| `check_llama.bat` | Checks Ollama runs, downloads the model from `config.yaml`, scores two test headlines |
 
 ## Setup (Windows)
 
 1. Python 3.11 or newer must be installed (`py --list` shows what you have).
-2. Open a terminal in this folder and run:
+2. Double-click `setup.bat`, or open a terminal in this folder and run:
    ```
    py -3.12 -m venv .venv
    .venv\Scripts\activate
@@ -44,9 +56,51 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `engine.py` | Processes one trading day: fill yesterday's orders at today's open, value at the close, decide tomorrow's orders. Shared by the backtest and the paper trader |
 | `backtest.py` | Replays history day by day through `engine.py` |
 | `run_backtest.py` | Runs the backtests and writes the report and chart |
+| `paper_trade.py` | Paper trading: two fake accounts on real prices, through the same `engine.py` |
+| `scheduler.py` | Creates/removes the daily Task Scheduler task (used by the .bat files) |
 | `news.py` | Keeps a headline archive (Google News RSS + Yahoo). Step 3 |
 | `llm.py` | Scores headlines with Llama through Ollama. Step 3 |
-| `tests/` | pytest unit tests for the engine and the risk guard |
+| `tests/` | pytest unit tests: engine, risk guard, data, paper trading |
+
+## Paper trading (fake money, real prices)
+
+Two fake accounts, each starting with `paper.start_cash` from `config.yaml`:
+
+- **baseline:** the strategy plus the risk guard.
+- **llama:** the same, plus Llama news scores weighted by `llm.weight`. Until Step 3
+  collects news, it has no scores and trades exactly like baseline.
+
+Each run (`paper_trade.bat`, or the daily scheduled task):
+
+1. Downloads fresh prices (retrying if Yahoo hiccups).
+2. Finds every trading day since the last run that is **completely over**: the US session
+   closed (4:15 pm New York, with summer/winter time handled by `zoneinfo`) and that day's
+   crypto candle closed (midnight UTC). Today's session is never processed before it ends.
+   08:00 Kuwait is after both, so the scheduled run always has yesterday's full day.
+3. Feeds those days, oldest first, through `engine.step_day`, exactly like the backtest:
+   orders fill at the next open, the account is valued at the close, and orders are
+   decided weekly. Days missed while the PC was off are caught up the same way, as if
+   the bot had been running. The very first run only decides orders on the latest day.
+4. Writes `paper/<account>/state.json`, `trades.csv`, `equity.csv` and
+   `paper/paper_trade.log`, and prints a summary against buy & hold SPY since the start.
+
+Details the backtest doesn't need:
+
+- **Real prices.** Orders fill at real traded prices; the strategy's signals use the same
+  dividend-adjusted prices as the backtest.
+- **Dividends** are paid into the account as cash minus 30% US withholding tax
+  (`paper.dividend_withholding_pct`), and so is buy & hold, for a fair comparison.
+- **Stock splits.** After a split, Yahoo shows all past prices in the new share units. The
+  run notices that yesterday's saved price changed, checks that a recent split explains it,
+  and converts share counts so the account's value doesn't jump.
+- **Bad data stops the run.** A one-day move over 50% for a stock (70% for crypto), or a
+  price change no split explains, stops the run before that day instead of trading on it.
+  A day with a missing price waits for the next run.
+- **Kill switch.** If it fires, the account sells everything and stays in cash. To restart
+  it yourself: `.venv\Scripts\python paper_trade.py --rearm baseline` (the 20% limit then
+  counts from the current value).
+- **Safe files.** Files are written to a temporary file and then renamed, so a power cut can't
+  leave half a file. A lock file stops a manual run and the scheduled run from clashing.
 
 ## How to read the report
 
@@ -99,7 +153,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 36 tests. They check:
+`python -m pytest` runs 62 tests. The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that
@@ -111,11 +165,18 @@ can't be sold except by the kill switch.
 - **Kill switch:** sells everything the next day (including a $3 leftover), never
   buys again, and stays on after the state is saved and reloaded.
 
+The paper trading tests check: when a day counts as finished (winter and summer time);
+catching up 40 days in one run gives exactly the same accounts as 40 daily runs, and the
+same values as calling the engine directly; running twice changes nothing; a missing price
+waits; an impossible price jump or an unexplained price change stops the run; a 10-for-1
+split keeps the account's value; dividends are paid after tax; the run lock; the task's
+08:00 Kuwait start time.
+
 ## Roadmap
 
 1. **Backtester + tests** ← done
 2. **Paper trading:** `paper_trade.py` runs two fake accounts ("baseline" and
-   "llama") on real prices, once a day from Windows Task Scheduler.
+   "llama") on real prices, once a day from Windows Task Scheduler ← done
 3. **Llama news analyst:** Ollama + llama3.1:8b scores headlines from -1 (bearish)
    to +1 (bullish) for the "llama" account.
 4. **Fine-tuning:** QLoRA (Quantized Low-Rank Adaptation) on headlines labeled by what

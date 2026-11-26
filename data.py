@@ -9,6 +9,7 @@ folder, so it is downloaded only once. Run with --refresh to re-download.
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -30,18 +31,42 @@ def _read_cache(symbol: str) -> pd.DataFrame | None:
     return None
 
 
+def _with_retries(fetch, what: str, attempts: int = 3, wait_s: float = 10.0):
+    """Call fetch() up to `attempts` times. Yahoo sometimes returns nothing (or an error) for a
+    moment, e.g. when it is rate-limiting; waiting a little and asking again usually works."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return fetch()
+        except Exception as e:
+            if attempt == attempts:
+                raise RuntimeError(f"{what}: download failed after {attempts} tries ({e})") from e
+            print(f"  {what}: download failed ({e}); trying again in {wait_s * attempt:.0f} s ...")
+            time.sleep(wait_s * attempt)
+
+
 def download_stock(symbol: str, start: str) -> pd.DataFrame:
-    """Daily prices for one US stock or ETF (exchange-traded fund), adjusted for splits and dividends."""
+    return _with_retries(lambda: _download_stock_once(symbol, start), symbol)
+
+
+def _download_stock_once(symbol: str, start: str) -> pd.DataFrame:
+    """Daily prices for one US stock or ETF (exchange-traded fund).
+
+    Open/High/Low/Close are adjusted for splits only: the prices you could really have traded at,
+    in today's share units. Adj Close is also adjusted for dividends. Dividends is the cash paid per
+    share on each ex-dividend date; Stock Splits is the split ratio on each split date (10 = 10-for-1)."""
     import yfinance as yf  # imported here so --demo mode works without it installed
 
-    hist = yf.Ticker(symbol).history(start=start, auto_adjust=True)
+    hist = yf.Ticker(symbol).history(start=start, auto_adjust=False, actions=True)
     if hist.empty:
         raise RuntimeError(f"No data returned for {symbol}. Check the ticker symbol.")
     idx = pd.DatetimeIndex(hist.index)
     if idx.tz is not None:
         idx = idx.tz_localize(None)
     hist.index = idx.normalize()
-    return hist[["Open", "High", "Low", "Close", "Volume"]]
+    for col in ("Dividends", "Stock Splits"):
+        if col not in hist:
+            hist[col] = 0.0
+    return hist[["Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits"]]
 
 
 def download_crypto(symbol: str, start: str) -> pd.DataFrame:
@@ -50,14 +75,17 @@ def download_crypto(symbol: str, start: str) -> pd.DataFrame:
 
     start_ms = int(pd.Timestamp(start).timestamp() * 1000)
     rows: list[list] = []
-    while True:
+    def fetch_batch(start_ms: int) -> list:
         resp = requests.get(
             BINANCE_KLINES_URL,
             params={"symbol": symbol, "interval": "1d", "startTime": start_ms, "limit": 1000},
             timeout=30,
         )
         resp.raise_for_status()
-        batch = resp.json()
+        return resp.json()
+
+    while True:
+        batch = _with_retries(lambda: fetch_batch(start_ms), symbol)
         if not batch:
             break
         rows.extend(batch)
@@ -79,8 +107,31 @@ def download_crypto(symbol: str, start: str) -> pd.DataFrame:
     return df[["Open", "High", "Low", "Close", "Volume"]].astype(float)
 
 
-def load_prices(stocks: list[str], crypto: list[str], start: str, refresh: bool = False):
-    """Return (opens, closes): two DataFrames, one column per symbol, one row per stock-market day.
+@dataclass
+class Market:
+    """Daily data on the US stock-market calendar: one row per trading day, one column per symbol."""
+    opens: pd.DataFrame       # adjusted for splits AND dividends: what the backtest and the strategy use
+    closes: pd.DataFrame
+    raw_opens: pd.DataFrame   # adjusted for splits only: real traded prices (the paper trader fills at these)
+    raw_closes: pd.DataFrame
+    dividends: pd.DataFrame   # cash per share on each ex-dividend date, 0 on other days
+    splits: pd.DataFrame      # split ratio on each split date, 0 on other days
+
+
+def _split_columns(df: pd.DataFrame) -> dict[str, pd.Series]:
+    """Adjusted and raw opens/closes, dividends and splits from one symbol's downloaded data."""
+    close = df["Close"]
+    adj_close = df["Adj Close"] if "Adj Close" in df else close   # crypto and old caches: no dividends
+    factor = adj_close / close                                      # how much dividends adjust each day
+    zeros = pd.Series(0.0, index=df.index)
+    return {"opens": df["Open"] * factor, "closes": adj_close,
+            "raw_opens": df["Open"], "raw_closes": close,
+            "dividends": df["Dividends"].fillna(0.0) if "Dividends" in df else zeros,
+            "splits": df["Stock Splits"].fillna(0.0) if "Stock Splits" in df else zeros}
+
+
+def load_market(stocks: list[str], crypto: list[str], start: str, refresh: bool = False) -> Market:
+    """All daily data for the symbols. Downloads what isn't cached (or everything with refresh=True).
 
     Crypto trades 7 days a week, but the bot rebalances on stock-market days,
     so crypto is sampled on the same calendar. Days before a coin existed are NaN (empty).
@@ -101,9 +152,16 @@ def load_prices(stocks: list[str], crypto: list[str], start: str, refresh: bool 
         calendar = sorted(set().union(*(frames[s].index for s in crypto)))
     calendar = pd.DatetimeIndex(calendar)
 
-    opens = pd.DataFrame({s: frames[s]["Open"] for s in frames}).reindex(calendar)
-    closes = pd.DataFrame({s: frames[s]["Close"] for s in frames}).reindex(calendar)
-    return opens, closes
+    parts = {s: _split_columns(f) for s, f in frames.items()}
+    tables = {key: pd.DataFrame({s: p[key] for s, p in parts.items()}).reindex(calendar)
+              for key in ("opens", "closes", "raw_opens", "raw_closes", "dividends", "splits")}
+    return Market(**tables)
+
+
+def load_prices(stocks: list[str], crypto: list[str], start: str, refresh: bool = False):
+    """Return (opens, closes) adjusted for splits and dividends: what the backtest uses."""
+    m = load_market(stocks, crypto, start, refresh)
+    return m.opens, m.closes
 
 
 def make_demo_prices(stocks: list[str], crypto: list[str], start: str = "2015-01-01",

@@ -58,3 +58,4 @@ llm:
 paper:
   start_cash: 1000
   run_llama_account: true     # run a second fake account that also uses Llama
+  dividend_withholding_pct: 30   # US tax kept from dividends of non-US investors without a tax treaty (check your Binance statements)
