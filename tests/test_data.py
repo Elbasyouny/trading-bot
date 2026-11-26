@@ -21,10 +21,12 @@ def test_download_is_retried_after_a_hiccup(monkeypatch):
     assert len(calls) == 3
 
 
-def test_download_gives_up_after_three_tries(monkeypatch):
-    monkeypatch.setattr(data.time, "sleep", lambda s: None)
-    with pytest.raises(RuntimeError, match="after 3 tries"):
+def test_download_gives_up_after_four_tries(monkeypatch):
+    waits = []
+    monkeypatch.setattr(data.time, "sleep", waits.append)
+    with pytest.raises(RuntimeError, match="after 4 tries"):
         data._with_retries(lambda: 1 / 0, "SPY")
+    assert waits == [15, 60, 180]                            # about 4 minutes in all
 
 
 def test_raw_and_adjusted_prices():

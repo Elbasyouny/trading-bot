@@ -472,10 +472,15 @@ def setup_logging(paper_dir: Path) -> None:
     fh = RotatingFileHandler(paper_dir / "paper_trade.log", maxBytes=2_000_000, backupCount=5, encoding="utf-8")
     fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S"))
     log.addHandler(fh)
+    yf_log = logging.getLogger("yfinance")         # Yahoo's own warnings (e.g. "no price data found")
+    yf_log.setLevel(logging.WARNING)
+    yf_log.handlers.clear()
+    yf_log.addHandler(fh)
     if sys.stdout is not None:                     # pythonw.exe (Task Scheduler) has no console
         ch = logging.StreamHandler(sys.stdout)
         ch.setFormatter(logging.Formatter("%(message)s"))
         log.addHandler(ch)
+        yf_log.addHandler(ch)
 
 
 def main(argv: list[str] | None = None) -> int:

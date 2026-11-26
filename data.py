@@ -8,6 +8,7 @@ folder, so it is downloaded only once. Run with --refresh to re-download.
 """
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,8 @@ import pandas as pd
 DATA_DIR = Path(__file__).parent / "data"
 BINANCE_KLINES_URL = "https://api.binance.com/api/v3/klines"
 ONE_DAY_MS = 24 * 60 * 60 * 1000
+RETRY_WAITS_S = (15, 60, 180)   # Yahoo's short rate-limit blocks usually clear within a few minutes
+log = logging.getLogger("paper.data")   # goes to paper_trade.log during paper trading
 
 
 def _cache_path(symbol: str) -> Path:
@@ -31,17 +34,18 @@ def _read_cache(symbol: str) -> pd.DataFrame | None:
     return None
 
 
-def _with_retries(fetch, what: str, attempts: int = 3, wait_s: float = 10.0):
-    """Call fetch() up to `attempts` times. Yahoo sometimes returns nothing (or an error) for a
-    moment, e.g. when it is rate-limiting; waiting a little and asking again usually works."""
-    for attempt in range(1, attempts + 1):
+def _with_retries(fetch, what: str, waits_s: tuple = RETRY_WAITS_S):
+    """Call fetch(), and if it fails, wait and try again (once per entry in waits_s).
+    Yahoo sometimes returns nothing for a minute or two, e.g. when it is rate-limiting after
+    many downloads; waiting and asking again usually works."""
+    for attempt, wait in enumerate([*waits_s, None], start=1):
         try:
             return fetch()
         except Exception as e:
-            if attempt == attempts:
-                raise RuntimeError(f"{what}: download failed after {attempts} tries ({e})") from e
-            print(f"  {what}: download failed ({e}); trying again in {wait_s * attempt:.0f} s ...")
-            time.sleep(wait_s * attempt)
+            if wait is None:
+                raise RuntimeError(f"{what}: download failed after {attempt} tries ({e})") from e
+            log.warning(f"  {what}: download failed ({e}); trying again in {wait} s ...")
+            time.sleep(wait)
 
 
 def download_stock(symbol: str, start: str) -> pd.DataFrame:
