@@ -30,6 +30,7 @@ SPOT_TESTNET = "https://testnet.binance.vision"     # fake money; spot (/api/v3)
 ALLOWED = {
     # spot market data
     ("GET", "/api/v3/time"), ("GET", "/api/v3/exchangeInfo"), ("GET", "/api/v3/ticker/price"),
+    ("GET", "/api/v3/klines"),
     # spot account and plain spot orders (no margin: that is a different API)
     ("GET", "/api/v3/account"), ("POST", "/api/v3/order"),
     # read-only account information
@@ -174,6 +175,10 @@ class BinanceClient:
                                 "min_notional": float(notional.get("minNotional", 5)),
                                 "trading": s.get("status") == "TRADING"}
         return out
+
+    def spot_klines(self, symbol: str, interval: str = "1m", limit: int = 60) -> list:
+        """Candles: [open_time, open, high, low, close, volume, close_time, ...] (public market data)."""
+        return self.request("GET", "/api/v3/klines", {"symbol": symbol, "interval": interval, "limit": limit})
 
     def spot_price(self, symbol: str) -> float:
         return float(self.request("GET", "/api/v3/ticker/price", {"symbol": symbol})["price"])
