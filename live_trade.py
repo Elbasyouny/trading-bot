@@ -33,6 +33,7 @@ import sys
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, time, timezone
+from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -54,6 +55,11 @@ FORBIDDEN_KEY_PERMISSIONS = {
     "enableWithdrawals": "withdrawals", "enableFutures": "futures", "enableMargin": "margin loans",
     "permitsUniversalTransfer": "universal transfer", "enableInternalTransfer": "internal transfer",
     "enableVanillaOptions": "options", "enablePortfolioMarginTrading": "portfolio margin"}
+MIN_MARGIN = 1.05     # Binance checks its minimum order against a 5-minute average price: keep 5% room
+# Binance refusals about ONE order (too small, wrong step, not enough balance, symbol halted): skip that
+# order and go on. Anything else (bad key, IP, unsigned disclaimer, coin not accepted, rate limit) stops.
+ORDER_REJECTED = {-1013, -2010, -1111, 486405, 486416, 486417, 486418, 486419, 486420, 486424,
+                  486426, 486427, 486428, 486437, 486439}
 
 log = logging.getLogger("live")
 
@@ -103,6 +109,13 @@ class BinanceBroker:
     def min_notional(self, symbol: str) -> float:
         rules = self.spot_rules.get(symbol) or self.eq_rules.get(symbol) or {}
         return float(rules.get("min_notional", 5.0 if symbol in self.crypto else 1.0))
+
+    def round_qty(self, symbol: str, qty: float, up: bool = False) -> float:
+        """A quantity on the exchange's step: rounded down, or up when asked."""
+        rules = self.spot_rules.get(symbol) or self.eq_rules.get(symbol) or {"step": "0.000000001"}
+        step = Decimal(rules["step"])
+        units = (Decimal(str(qty)) / step).to_integral_value(rounding=ROUND_UP if up else ROUND_DOWN)
+        return float(units * step)
 
     def can_trade(self, symbol: str, side: str) -> bool:
         if symbol in self.spot_rules:
@@ -180,6 +193,9 @@ class OfflineBroker:
 
     def min_notional(self, symbol: str) -> float:
         return 5.0
+
+    def round_qty(self, symbol: str, qty: float, up: bool = False) -> float:
+        return qty
 
     def can_trade(self, symbol: str, side: str) -> bool:
         return True
@@ -392,19 +408,37 @@ def execute_orders(orders: list[Order], broker, snap: Snapshot, state: dict, cap
             return False
         return True
 
+    def send(place, o: Order) -> Fill | None:
+        try:
+            return place()
+        except BinanceError as e:
+            if e.code in ORDER_REJECTED:
+                log.warning(f"    Binance refused the {o.symbol} order ({e.code}: {e.msg}). Skipped it; the others go on.")
+                return None
+            raise
+
+    round_qty = getattr(broker, "round_qty", lambda s, q, up=False: q)
     for o in sells:
         if not allowed(o):
             continue
         price = snap.prices[o.symbol]
-        qty = min(-o.qty, state["positions"].get(o.symbol, 0.0))           # only what the bot owns...
+        own = state["positions"].get(o.symbol, 0.0)                           # only what the bot owns...
         if snap.wallet_qty.get(o.symbol) is not None:
-            qty = min(qty, snap.wallet_qty[o.symbol])                        # ...and the wallet really holds
-        qty = min(qty, lim.max_order_value / price)
-        if qty * price < broker.min_notional(o.symbol):
-            log.warning(f"    Skipped selling {o.symbol}: ${qty * price:.2f} is under Binance's minimum order.")
-            continue
-        record(broker.sell(o.symbol, qty))
-        sent += 1
+            own = min(own, snap.wallet_qty[o.symbol])                        # ...and the wallet really holds
+        qty = round_qty(o.symbol, min(-o.qty, own, lim.max_order_value / price))
+        minimum = broker.min_notional(o.symbol) * MIN_MARGIN
+        if qty * price < minimum:
+            # Rounded to Binance's step it's under the minimum order: sell a little more, if the bot owns it.
+            bigger = round_qty(o.symbol, minimum / price, up=True)
+            if bigger > own + 1e-12:
+                log.warning(f"    Skipped selling {o.symbol}: ${qty * price:.2f} is under Binance's "
+                            f"${broker.min_notional(o.symbol):.2f} minimum, and the bot owns too little to round up.")
+                continue
+            qty = bigger
+        f = send(lambda: broker.sell(o.symbol, qty), o)
+        if f is not None:
+            record(f)
+            sent += 1
 
     if buys and sells:          # proceeds may not be spendable at once: read the real balances again
         fresh = broker.snapshot()
@@ -417,11 +451,14 @@ def execute_orders(orders: list[Order], broker, snap: Snapshot, state: dict, cap
         usd = min(o.value, lim.max_order_value, cap - held, state["cash"], wallet_cash)
         if usd < o.value - 0.01:
             log.info(f"    {o.symbol}: buy cut from ${o.value:,.2f} to ${max(usd, 0):,.2f} (cap, cash or wallet).")
-        if usd < broker.min_notional(o.symbol):
-            log.warning(f"    Skipped buying {o.symbol}: ${max(usd, 0):.2f} is under Binance's minimum order.")
+        if usd < broker.min_notional(o.symbol) * MIN_MARGIN:
+            log.warning(f"    Skipped buying {o.symbol}: ${max(usd, 0):.2f} is too close to or under Binance's "
+                        f"${broker.min_notional(o.symbol):.2f} minimum order.")
             continue
         from_funding = o.symbol not in crypto and snap.funding_cash >= usd
-        f = broker.buy(o.symbol, usd, snap)
+        f = send(lambda: broker.buy(o.symbol, usd, snap), o)
+        if f is None:
+            continue
         if from_funding:
             snap.funding_cash -= f.value
         else:

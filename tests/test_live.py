@@ -358,6 +358,80 @@ def test_scheduled_live_run_needs_arming(tmp_path, monkeypatch):
     assert not lt.is_armed(config(cap=200.0))           # raising the cap needs arming again
 
 
+# ----------------------------------------------------------------------------- Binance's minimum and step (testnet bug)
+
+class StepBroker:
+    """Like Binance: BTC trades in steps of 0.00001, every order must be worth at least $5."""
+    has_stocks = False
+
+    def __init__(self, refuse=None):
+        self.sent, self.refuse = [], refuse or {}
+
+    def min_notional(self, s):
+        return 5.0
+
+    def can_trade(self, s, side):
+        return True
+
+    def round_qty(self, s, q, up=False):
+        import math
+        units = q / 0.00001
+        return (math.ceil(units - 1e-9) if up else math.floor(units + 1e-9)) * 0.00001
+
+    def sell(self, s, qty):
+        if s in self.refuse:
+            raise self.refuse[s]
+        self.sent.append(("SELL", s, round(qty, 8)))
+        return lt.Fill(s, "SELL", qty, qty * 60600, 0.0, "FILLED", "x", 60600)
+
+    def buy(self, s, usd, snap):
+        self.sent.append(("BUY", s, round(usd, 2)))
+        return lt.Fill(s, "BUY", usd / 1700, usd, 0.0, "FILLED", "y", 1700)
+
+    def snapshot(self):
+        return lt.Snapshot({"BTCUSDT": 60600.0, "ETHUSDT": 1700.0}, 1000.0, 0.0, {})
+
+
+def execute(broker, orders, positions):
+    state = lt.new_state(1000.0, "x")
+    state["positions"] = dict(positions)
+    snap = lt.Snapshot({"BTCUSDT": 60600.0, "ETHUSDT": 1700.0}, 1000.0, 0.0, {})
+    return lt.execute_orders(orders, broker, snap, state, 1000.0, RiskLimits(), set(CRYPTO), lambda s: None), state
+
+
+def test_a_5_dollar_trim_is_rounded_up_to_clear_binances_minimum():
+    """What the testnet demo hit: $5 of BTC rounded DOWN to the 0.00001 step is 0.00008 BTC = $4.85,
+    which Binance refuses. The bot must round UP instead (0.00009 BTC = $5.45)."""
+    from risk import Order
+    b = StepBroker()
+    execute(b, [Order("BTCUSDT", -5.0 / 60600, 60600.0)], {"BTCUSDT": 0.00165})
+    assert b.sent == [("SELL", "BTCUSDT", 0.00009)]
+
+
+def test_dust_too_small_to_sell_is_skipped_and_the_other_orders_still_go():
+    from risk import Order
+    b = StepBroker()
+    execute(b, [Order("BTCUSDT", -0.00008, 60600.0), Order("ETHUSDT", 50 / 1700, 1700.0)], {"BTCUSDT": 0.00008})
+    assert b.sent == [("BUY", "ETHUSDT", 50.0)]
+
+
+def test_an_order_binance_refuses_is_skipped_and_the_others_still_go():
+    from risk import Order
+    b = StepBroker(refuse={"BTCUSDT": BinanceError(400, -1013, "Filter failure: NOTIONAL")})
+    fills, state = execute(b, [Order("BTCUSDT", -0.001, 60600.0), Order("ETHUSDT", 50 / 1700, 1700.0)],
+                           {"BTCUSDT": 0.001})
+    assert b.sent == [("BUY", "ETHUSDT", 50.0)]
+    assert state["positions"]["BTCUSDT"] == 0.001                   # nothing recorded for the refused order
+
+
+def test_account_level_problems_still_stop_everything():
+    from risk import Order
+    b = StepBroker(refuse={"BTCUSDT": BinanceError(401, -2015, "Invalid API-key, IP, or permissions for action.")})
+    with pytest.raises(BinanceError):
+        execute(b, [Order("BTCUSDT", -0.001, 60600.0), Order("ETHUSDT", 50 / 1700, 1700.0)], {"BTCUSDT": 0.001})
+    assert b.sent == []
+
+
 class RulesOnlyClient:
     has_keys = True
 

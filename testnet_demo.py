@@ -31,7 +31,7 @@ import yaml
 
 from binance_api import SPOT_TESTNET, BinanceClient, load_env
 from engine import Account, decide_orders
-from live_trade import BinanceBroker, execute_orders, new_state
+from live_trade import BinanceBroker, execute_orders, new_state, setup_logging
 from risk import Order, RiskGuard, RiskLimits
 from strategy import TrendMomentumStrategy
 
@@ -150,6 +150,7 @@ def main() -> int:
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     env = load_env(ROOT / ".env")
     OUT.mkdir(parents=True, exist_ok=True)
+    setup_logging(OUT)                      # order warnings (skipped or refused orders) show up live too
     client = BinanceClient(env.get("BINANCE_TESTNET_API_KEY"), env.get("BINANCE_TESTNET_API_SECRET"),
                            SPOT_TESTNET, log_file=OUT / "demo_api.jsonl")
     if not client.has_keys:
