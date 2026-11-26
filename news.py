@@ -100,8 +100,9 @@ def load_archive() -> pd.DataFrame:
     return pd.DataFrame(columns=COLUMNS)
 
 
-def update_news(symbols: list[str], names: dict, crypto: list[str], log=print) -> int:
-    """Fetch fresh headlines for every symbol and append the new ones. Returns how many were new."""
+def update_news(symbols: list[str], names: dict, crypto: list[str], log=print, days: int = 2) -> int:
+    """Fetch fresh headlines (Google News: the last `days` days) for every symbol and append the
+    new ones. Returns how many were new."""
     NEWS_DIR.mkdir(parents=True, exist_ok=True)
     archive = load_archive()
     seen = set(archive["id"])
@@ -110,7 +111,7 @@ def update_news(symbols: list[str], names: dict, crypto: list[str], log=print) -
         name = names.get(sym, sym)
         fetched = []
         try:
-            fetched += fetch_google(sym, name, sym in crypto)
+            fetched += fetch_google(sym, name, sym in crypto, days=days)
         except Exception as e:  # one failing source shouldn't stop the run
             log(f"  News: Google News failed for {sym}: {e}")
         if sym not in crypto:

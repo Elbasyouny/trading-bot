@@ -20,7 +20,9 @@ import pandas as pd
 
 from news import NEWS_DIR, load_archive
 
-OLLAMA_URL = "http://localhost:11434"
+# 127.0.0.1, not "localhost": on Windows, localhost tries IPv6 (::1) first, Ollama only listens on
+# IPv4, and every request waited 2 seconds for the fallback (2.4 s per headline instead of 0.4 s).
+OLLAMA_URL = "http://127.0.0.1:11434"
 SCORES_CSV = NEWS_DIR / "scores.csv"
 SCORE_COLUMNS = ["id", "symbol", "score", "reason", "model"]
 
@@ -133,12 +135,16 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--test", action="store_true", help="score two sample headlines")
     args = ap.parse_args()
-    cfg = yaml.safe_load((Path(__file__).parent / "config.yaml").read_text())
+    import time
+    cfg = yaml.safe_load((Path(__file__).parent / "config.yaml").read_text(encoding="utf-8"))
     model = cfg["llm"]["model"]
     ok, msg = ollama_status(model)
     print(msg)
     if ok and args.test:
         for sym, title in [("NVDA", "Nvidia beats earnings expectations and raises full-year guidance"),
-                           ("AAPL", "Apple faces EU antitrust fine and iPhone sales slowdown in China")]:
+                           ("AAPL", "Apple faces EU antitrust fine and iPhone sales slowdown in China"),
+                           ("BTCUSDT", "Bitcoin falls 8% as exchange hack spooks crypto investors")]:
+            t0 = time.time()
             s, why = score_headline(sym, cfg["names"].get(sym, sym), title, model)
-            print(f"{sym}: {s:+.2f}  ({why})  <- {title}")
+            print(f"{sym}: {s:+.2f}  ({why})  <- {title}   [{time.time() - t0:.2f} s]")
+        print("(The first headline also includes loading the model into video memory, so it is slower.)")

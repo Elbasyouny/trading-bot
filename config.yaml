@@ -52,7 +52,7 @@ llm:
   model: "llama3.1:8b"
   weight: 0.3                 # how much Llama's opinion counts in the "llama" paper account
   news_window_days: 3         # average the scores of headlines from the last 3 days
-  max_new_headlines_per_run: 300
+  max_new_headlines_per_run: 1000   # about 380 new a day; scoring takes ~0.4 s each on the RTX 4070
 
 # ---------- Paper trading (fake money, real prices) ----------
 paper:

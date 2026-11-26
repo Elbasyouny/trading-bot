@@ -9,7 +9,9 @@ Accounts, each in paper/<name>/ (state.json, trades.csv, equity.csv):
   llama      the same, plus Llama news scores weighted by llm.weight in config.yaml
 
 Each run:
-  1. Downloads fresh prices (stocks: Yahoo Finance, crypto: Binance).
+  1. Downloads fresh prices (stocks: Yahoo Finance, crypto: Binance). For the llama account it
+     also saves fresh headlines (news.py) and scores the new ones with Llama (llm.py). If Ollama
+     isn't running, that is logged and the llama account continues without Llama scores.
   2. Finds every trading day since the last run that is completely over: the US session has
      closed (4:15 pm New York time, so summer and winter time are handled) and that day's
      crypto candle has closed (midnight UTC). Today's session is never processed before it ends.
@@ -251,15 +253,53 @@ def make_strategy(cfg: dict, llama: bool) -> TrendMomentumStrategy:
     return TrendMomentumStrategy(sc["fast_ma"], sc["slow_ma"], sc["momentum_lookback"], sc["vol_lookback"], weight)
 
 
-def llama_scores_from_archive(cfg: dict):
-    """Daily Llama scores per symbol from the saved headline scores (llm.py)."""
+def no_llama_scores(days: list, symbols: list[str]) -> None:
+    return None                       # the strategy then ignores Llama: the llama account trades like baseline
+
+
+def prepare_llama(cfg: dict, news_days: int):
+    """For the llama account: save fresh headlines (news.py), score the new ones with Llama through
+    Ollama (llm.py), and return a function that gives one score per symbol per trading day.
+    Nothing here may stop the run: each failure is logged and skipped. If Ollama isn't ready, the
+    llama account continues without Llama scores for these days (it trades like baseline)."""
+    from llm import daily_llm_scores, ollama_status, score_new_headlines
+    from news import update_news
+
+    lc = cfg["llm"]
+    try:
+        n = update_news(cfg["stocks"] + cfg["crypto"], cfg["names"], cfg["crypto"], log=log.warning,
+                        days=news_days)
+        log.info(f"News: {n} new headlines saved (Google News: last {news_days} days, plus Yahoo).")
+    except Exception as e:
+        log.warning(f"News: collecting headlines failed ({e}); using the ones already saved.")
+
+    ready, msg = ollama_status(lc["model"])
+    if not ready:
+        log.warning(f"Llama: {msg} The llama account continues WITHOUT Llama scores "
+                    f"(it trades like baseline) until Llama is back.")
+        return no_llama_scores
+    try:
+        t0 = _time.time()
+        n = score_new_headlines(cfg["names"], lc["model"], lc["max_new_headlines_per_run"], log=log.info)
+        secs = _time.time() - t0
+        log.info(f"Llama: scored {n} new headlines with {lc['model']} in {secs:.0f} s"
+                 + (f" ({secs / n:.2f} s each)." if n else "."))
+    except Exception as e:
+        log.warning(f"Llama: scoring failed ({e}). The llama account continues WITHOUT Llama scores.")
+        return no_llama_scores
+
     def scores(days: list, symbols: list[str]) -> pd.DataFrame:
-        from llm import daily_llm_scores, load_scores
-        if load_scores().empty:
-            log.info("llama: no Llama news scores yet (news collection comes in Step 3), "
-                     "so for now it trades exactly like baseline.")
-        return daily_llm_scores(pd.DatetimeIndex(days), symbols, cfg["llm"]["news_window_days"])
+        return daily_llm_scores(pd.DatetimeIndex(days), symbols, lc["news_window_days"])
     return scores
+
+
+def _news_days(folder: Path, now_utc: datetime) -> int:
+    """How many days of Google News to ask for: 2 normally, more after the PC was off (max 7)."""
+    state = load_state(folder)
+    if state is None or not state["account"].get("last_date"):
+        return 2
+    gap = (now_utc.date() - pd.Timestamp(state["account"]["last_date"]).date()).days
+    return int(min(max(gap, 2), 7))
 
 
 def _fmt_trade(t: dict) -> str:
@@ -371,8 +411,12 @@ def run(cfg: dict, now_utc: datetime, paper_dir: Path = PAPER_DIR, market: Marke
         except Exception as e:
             log.error(f"Price download failed ({e}). Nothing was changed; the next run catches up.")
             return 1
-    if llama_scores is None:
-        llama_scores = llama_scores_from_archive(cfg)
+    if llama_scores is None and "llama" in account_names(cfg):
+        try:
+            llama_scores = prepare_llama(cfg, _news_days(paper_dir / "llama", now_utc))
+        except Exception as e:                   # e.g. a broken news archive file: never stop the run
+            log.warning(f"Llama: news/scoring step failed ({e}). The llama account continues WITHOUT Llama scores.")
+            llama_scores = no_llama_scores
 
     code = 0
     for name in account_names(cfg):

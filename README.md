@@ -4,8 +4,8 @@ A trend-following bot for US stocks/ETFs (exchange-traded funds) and a little cr
 traded through Binance. It runs on your own Windows PC. A local Llama model (through
 Ollama) will later read news headlines and can veto or resize buys, but never force one.
 
-**Where things stand:** Step 1 (backtester + unit tests) and Step 2 (paper trading) are
-done. The Llama news analyst, fine-tuning and live trading are Steps 3 to 5 (see the roadmap).
+**Where things stand:** Steps 1 to 3 are done: backtester + unit tests, paper trading, and
+the Llama news analyst. Fine-tuning and live trading are Steps 4 and 5 (see the roadmap).
 
 ## One-click launchers (double-click in Explorer)
 
@@ -58,21 +58,23 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `run_backtest.py` | Runs the backtests and writes the report and chart |
 | `paper_trade.py` | Paper trading: two fake accounts on real prices, through the same `engine.py` |
 | `scheduler.py` | Creates/removes the daily Task Scheduler task (used by the .bat files) |
-| `news.py` | Keeps a headline archive (Google News RSS + Yahoo). Step 3 |
-| `llm.py` | Scores headlines with Llama through Ollama. Step 3 |
-| `tests/` | pytest unit tests: engine, risk guard, data, paper trading |
+| `news.py` | Keeps a growing headline archive (Google News RSS + Yahoo Finance) in `data/news/headlines.csv` |
+| `llm.py` | Scores headlines with Llama through Ollama, saved in `data/news/scores.csv`; turns them into daily scores |
+| `tests/` | pytest unit tests: engine, risk guard, data, paper trading, news and Llama |
 
 ## Paper trading (fake money, real prices)
 
 Two fake accounts, each starting with `paper.start_cash` from `config.yaml`:
 
 - **baseline:** the strategy plus the risk guard.
-- **llama:** the same, plus Llama news scores weighted by `llm.weight`. Until Step 3
-  collects news, it has no scores and trades exactly like baseline.
+- **llama:** the same, plus Llama news scores weighted by `llm.weight` (see "Llama news
+  analyst" below).
 
 Each run (`paper_trade.bat`, or the daily scheduled task):
 
-1. Downloads fresh prices (retrying if Yahoo hiccups).
+1. Downloads fresh prices (retrying if Yahoo hiccups). For the llama account it also saves
+   new headlines and scores them with Llama. If Ollama isn't running, it logs that and the
+   llama account continues without Llama scores (it trades like baseline) instead of crashing.
 2. Finds every trading day since the last run that is **completely over**: the US session
    closed (4:15 pm New York, with summer/winter time handled by `zoneinfo`) and that day's
    crypto candle closed (midnight UTC). Today's session is never processed before it ends.
@@ -101,6 +103,29 @@ Details the backtest doesn't need:
   counts from the current value).
 - **Safe files.** Files are written to a temporary file and then renamed, so a power cut can't
   leave half a file. A lock file stops a manual run and the scheduled run from clashing.
+
+## Llama news analyst (runs on your GPU through Ollama)
+
+- **Model:** `llm.model` in `config.yaml` (now `llama3.1:8b`, 4.9 GB). `check_llama.bat`
+  checks Ollama runs, downloads the model if needed and scores test headlines.
+- **Headlines:** every paper run saves new headlines for each symbol to
+  `data/news/headlines.csv`: Google News RSS (searches like "Apple stock" or
+  "Bitcoin crypto"), plus Yahoo Finance for stocks. Each headline is kept once.
+  That's about 380 new headlines a day, and the archive grows into Step 4's training data.
+- **Scores:** each new headline is scored once, from -1 (very bearish) to +1 (very
+  bullish) for the next 5 trading days, saved in `data/news/scores.csv`, newest first, at most
+  `llm.max_new_headlines_per_run` per run. Irrelevant or unclear headlines get 0.
+  On the RTX 4070 that takes about 0.4 s per headline (temperature 0, JSON output), so a
+  normal day's ~380 headlines take under 3 minutes.
+- **Speed note:** `llm.py` talks to Ollama at `127.0.0.1`, not `localhost`. On Windows,
+  `localhost` tries IPv6 first; Ollama only listens on IPv4, so every request waited 2 seconds.
+- **Daily score:** for trading day D, the average score of each symbol's headlines from the last
+  `llm.news_window_days` days, counting only headlines published by 20:00 UTC on D. That is at
+  or before the 4 pm New York close in summer and winter, so the bot never uses news it
+  couldn't have had at the close.
+- **How it's used:** score = (1 - weight) x trend signal + weight x Llama score, with
+  `llm.weight` = 0.3. Llama can veto a buy (a strongly negative score drops it under the 0.5
+  buy threshold) or resize it, but never buys something the trend rule rejects.
 
 ## How to read the report
 
@@ -153,7 +178,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 62 tests. The engine and risk guard tests check:
+`python -m pytest` runs 76 tests (no internet or Ollama needed). The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that
@@ -172,13 +197,19 @@ waits; an impossible price jump or an unexplained price change stops the run; a 
 split keeps the account's value; dividends are paid after tax; the run lock; the task's
 08:00 Kuwait start time.
 
+The news and Llama tests check: Google News and Yahoo headlines are parsed to UTC times;
+each headline is saved once; one failing news source doesn't stop collection; Llama's replies
+are parsed safely (anything malformed counts as 0); a headline published after 20:00 UTC
+only counts from the next day; and if Ollama is down or the news step breaks, the run
+continues and the llama account trades like baseline.
+
 ## Roadmap
 
 1. **Backtester + tests** ← done
 2. **Paper trading:** `paper_trade.py` runs two fake accounts ("baseline" and
    "llama") on real prices, once a day from Windows Task Scheduler ← done
 3. **Llama news analyst:** Ollama + llama3.1:8b scores headlines from -1 (bearish)
-   to +1 (bullish) for the "llama" account.
+   to +1 (bullish) for the "llama" account ← done
 4. **Fine-tuning:** QLoRA (Quantized Low-Rank Adaptation) on headlines labeled by what
    the price did over the next 5 trading days, on the RTX 4070 (12 GB VRAM, video
    memory). Used only if it beats the untuned model on held-out data.

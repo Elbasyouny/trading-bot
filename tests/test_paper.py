@@ -244,6 +244,49 @@ def test_dividends_are_paid_after_withholding_tax():
                      "value": pytest.approx(3.5), "fee": pytest.approx(1.5)}]
 
 
+# ----------------------------------------------------------------------------- the Llama news step
+
+def test_llama_account_continues_without_ollama(tmp_path, monkeypatch):
+    """Ollama not running: no crash, and the llama account trades exactly like baseline."""
+    import llm
+    import news
+    monkeypatch.setattr(news, "update_news", lambda *a, **k: 0)
+    monkeypatch.setattr(llm, "ollama_status", lambda model: (False, "Ollama isn't running."))
+    cfg, m = config(), market()
+    assert pt.run(cfg, kuwait_8am_after(nth_day(m, 0)), tmp_path, market=m) == 0
+    assert pt.run(cfg, kuwait_8am_after(nth_day(m, 30)), tmp_path, market=m) == 0
+    for file in ("equity.csv", "trades.csv"):
+        assert read(tmp_path, "llama", file) == read(tmp_path, "baseline", file)
+
+
+def test_a_broken_news_step_does_not_stop_the_run(tmp_path, monkeypatch):
+    import llm
+    import news
+
+    def broken(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(news, "update_news", broken)
+    monkeypatch.setattr(llm, "ollama_status", lambda model: (True, "ready"))
+    monkeypatch.setattr(llm, "score_new_headlines", broken)
+    cfg, m = config(), market()
+    assert pt.run(cfg, kuwait_8am_after(nth_day(m, 0)), tmp_path, market=m) == 0
+    assert pt.run(cfg, kuwait_8am_after(nth_day(m, 10)), tmp_path, market=m) == 0
+
+
+def test_llama_scores_are_used_when_ollama_is_ready(tmp_path, monkeypatch):
+    import llm
+    import news
+    monkeypatch.setattr(news, "update_news", lambda *a, **k: 0)
+    monkeypatch.setattr(llm, "ollama_status", lambda model: (True, "ready"))
+    monkeypatch.setattr(llm, "score_new_headlines", lambda *a, **k: 0)
+    monkeypatch.setattr(llm, "daily_llm_scores", lambda days, symbols, window_days=3: fake_llama(days, symbols))
+    cfg, m = config(), market()
+    pt.run(cfg, kuwait_8am_after(nth_day(m, 0)), tmp_path, market=m)
+    pt.run(cfg, kuwait_8am_after(nth_day(m, 40)), tmp_path, market=m)
+    assert read(tmp_path, "llama", "trades.csv") != read(tmp_path, "baseline", "trades.csv")
+
+
 # ----------------------------------------------------------------------------- outputs and tools
 
 def test_summary_and_rearm(tmp_path):
