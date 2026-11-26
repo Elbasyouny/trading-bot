@@ -75,10 +75,13 @@ def _fill_pending(acct: Account, guard: RiskGuard, costs: Costs, crypto: set, da
                 qty = acct.cash / (fill * (1 + costs.crypto_fee_pct / 100))
             else:
                 qty = max(acct.cash - costs.stock_commission, 0) / fill
-        if abs(qty * fill) < guard.limits.min_order_value:
+        liquidating = guard.killed and qty < 0                   # kill switch: sell even tiny leftovers
+        if qty == 0 or (abs(qty * fill) < guard.limits.min_order_value and not liquidating):
             continue
         fee = fee_for(qty)
         acct.cash -= qty * fill + fee
+        if -1e-9 < acct.cash < 0:                                # rounding error (about 1e-15), not real debt
+            acct.cash = 0.0
         acct.positions[sym] = held + qty
         if abs(acct.positions[sym]) < 1e-12:
             acct.positions[sym] = 0.0
@@ -94,8 +97,13 @@ def _decide_orders(acct: Account, guard: RiskGuard, strategy: TrendMomentumStrat
                    min_trade_pct: float, llm_row: pd.Series | None) -> list[Order]:
     lim = guard.limits
     target_w = guard.clamp_weights(strategy.target_weights(closes_hist, llm_row))
-    crypto_val = sum(q * px_now.get(s, 0.0) for s, q in acct.positions.items() if s in crypto and q > 0)
+    holdings = {s: q * px_now[s] for s, q in acct.positions.items()          # what each holding is worth now
+                if q > 0 and np.isfinite(px_now.get(s, np.nan))}
+    crypto_val = sum(v for s, v in holdings.items() if s in crypto)
     crypto_over = crypto_val > lim.max_crypto_pct * equity
+    # Prices drift up between rebalances. If everything held is now worth more than
+    # max_gross_exposure (cash under 5%), trim every position that is above its target.
+    over_exposed = sum(holdings.values()) > lim.max_gross_exposure * equity
 
     orders = []
     symbols = list(dict.fromkeys(list(closes_hist.columns) + list(acct.positions)))
@@ -110,15 +118,22 @@ def _decide_orders(acct: Account, guard: RiskGuard, strategy: TrendMomentumStrat
         diff = target_val - current_val
         opening_or_closing = (held == 0 and target_val > 0) or (w == 0 and held > 0)
         # Prices drift between rebalances; anything now over a risk limit must be trimmed.
-        over_limit = current_val > lim.max_position_pct * equity or (s in crypto and crypto_over)
+        over_limit = (current_val > lim.max_position_pct * equity or (s in crypto and crypto_over)
+                      or (over_exposed and diff < 0))
         # Skip small top-ups/trims: they mostly pay fees. Always allow entries, exits and limit fixes.
         if not (opening_or_closing or over_limit) and abs(diff) < min_trade_pct * equity:
             continue
         if w == 0 and held > 0:
             orders.append(Order(s, -held, price))
+        elif over_limit and diff < 0:
+            # A limit is broken: sell at least one minimum-size order, even if the overshoot is smaller.
+            sell_val = min(max(-diff, lim.min_order_value), current_val)
+            orders.append(Order(s, -sell_val / price, price))
         elif abs(diff) >= lim.min_order_value:
             orders.append(Order(s, diff / price, price))
-    return guard.filter_orders(date, orders)
+    # Skipped small trims and unsellable leftovers can still break a limit: the guard checks the
+    # account these orders will leave behind and fixes it, then applies its per-order rules.
+    return guard.filter_orders(date, guard.fit_to_limits(date, orders, holdings, px_now, equity))
 
 
 def step_day(acct: Account, guard: RiskGuard, strategy: TrendMomentumStrategy, costs: Costs,

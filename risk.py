@@ -95,6 +95,10 @@ class RiskGuard:
             w *= lim.max_gross_exposure / gross
         return w
 
+    def _too_small(self, o: Order) -> bool:
+        # (1 - 1e-9): a $5 order that floating-point math computes as $4.9999999999 still counts as $5.
+        return o.value < self.limits.min_order_value * (1 - 1e-9)
+
     def filter_orders(self, date, orders: list[Order]) -> list[Order]:
         """Drop or shrink orders that break a rule. Sells always go first."""
         lim = self.limits
@@ -108,7 +112,8 @@ class RiskGuard:
             if self.buys_frozen and o.is_buy:
                 self._log(date, f"Skipped buy of {o.symbol}: buys frozen after a big daily loss.")
                 continue
-            if o.value < lim.min_order_value:
+            liquidating = self.killed and not o.is_buy   # kill switch: sell EVERYTHING, even tiny leftovers
+            if self._too_small(o) and not liquidating:
                 continue
             if o.value > lim.max_order_value:
                 scale = lim.max_order_value / o.value
@@ -121,3 +126,74 @@ class RiskGuard:
             self._log(date, f"Too many orders ({len(approved)}); kept the first {lim.max_orders_per_day}.")
             approved = approved[: lim.max_orders_per_day]
         return approved
+
+    def fit_to_limits(self, date, orders: list[Order], holdings: dict, prices, equity: float) -> list[Order]:
+        """Last check on a rebalance: makes the account the orders will leave behind obey the
+        limits, valued at the prices the decision was made with:
+          - no symbol is worth more than max_position_pct of the account,
+          - all crypto together is at most max_crypto_pct,
+          - everything held together is at most max_gross_exposure (the rest stays cash).
+        First it sells more where needed (largest holdings first), then it shrinks buys.
+        `holdings` is what each symbol is worth right now; `prices` is what it was valued at.
+        Only limitation: a holding worth less than min_order_value can't be sold (the broker refuses)."""
+        lim = self.limits
+        # Sells below the minimum order size will be refused, so plan as if they don't happen.
+        sell_orders = {o.symbol: o for o in orders if not o.is_buy and not self._too_small(o)}
+        buys = [o for o in orders if o.is_buy]
+        after_sells = dict(holdings)
+        for o in sell_orders.values():
+            after_sells[o.symbol] = after_sells.get(o.symbol, 0.0) + o.qty * o.ref_price
+
+        def sell_more(symbols: list[str], excess: float, what: str) -> None:
+            if any(after_sells[s] >= lim.min_order_value for s in symbols):
+                self._log(date, f"Selling an extra ${max(excess, lim.min_order_value):,.0f} so {what} "
+                                f"stays within its limit.")
+            for s in sorted(symbols, key=lambda s: after_sells[s], reverse=True):
+                if excess <= 1e-9:
+                    break
+                if after_sells[s] < lim.min_order_value:          # too small to sell
+                    continue
+                amount = min(max(excess, lim.min_order_value), after_sells[s])
+                old_qty = sell_orders[s].qty if s in sell_orders else 0.0
+                sell_orders[s] = Order(s, old_qty - amount / prices[s], prices[s])
+                after_sells[s] -= amount
+                excess -= amount
+
+        # 1. Sell side: fix anything the planned sells leave over a limit.
+        for s in list(after_sells):
+            excess = after_sells[s] - lim.max_position_pct * equity
+            if excess > 1e-9 * equity:
+                sell_more([s], excess, s)
+        crypto_held = [s for s in after_sells if s in self.crypto]
+        excess = sum(after_sells[s] for s in crypto_held) - lim.max_crypto_pct * equity
+        if excess > 1e-9 * equity:
+            sell_more(crypto_held, excess, "crypto")
+        excess = sum(after_sells.values()) - lim.max_gross_exposure * equity
+        if excess > 1e-9 * equity:
+            sell_more(list(after_sells), excess, "the total invested")
+        sells = list(sell_orders.values())
+        if not buys:
+            return sells
+
+        # 2. Buy side. Each symbol: a buy can only fill the room left under max_position_pct.
+        vals = [min(o.value, max(lim.max_position_pct * equity - after_sells.get(o.symbol, 0.0), 0.0))
+                for o in buys]
+        # 3. All crypto together: shrink the crypto buys by the same fraction.
+        crypto_room = lim.max_crypto_pct * equity - sum(v for s, v in after_sells.items() if s in self.crypto)
+        idx = [i for i, o in enumerate(buys) if o.symbol in self.crypto]
+        crypto_buys = sum(vals[i] for i in idx)
+        if crypto_buys > 0 and crypto_buys > crypto_room:
+            for i in idx:
+                vals[i] *= max(crypto_room, 0.0) / crypto_buys
+        # 4. Everything together: shrink all buys by the same fraction.
+        room = lim.max_gross_exposure * equity - sum(after_sells.values())
+        total = sum(vals)
+        if total > 0 and total > room:
+            vals = [v * max(room, 0.0) / total for v in vals]
+
+        cut = sum(o.value for o in buys) - sum(vals)
+        if cut >= lim.min_order_value:
+            self._log(date, f"Buys cut by ${cut:,.0f} to stay within the position, crypto and cash limits.")
+        kept = [Order(o.symbol, v / o.ref_price, o.ref_price) for o, v in zip(buys, vals)
+                if v >= lim.min_order_value]
+        return sells + kept
