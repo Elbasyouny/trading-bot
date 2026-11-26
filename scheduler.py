@@ -1,8 +1,10 @@
 """Create or remove the Windows Task Scheduler task that runs paper trading every day.
 
-  python scheduler.py install    daily at 08:00 Kuwait time; a missed run starts as soon as possible
+  python scheduler.py install        daily at 08:00 Kuwait time; a missed run starts as soon as possible
   python scheduler.py remove
-  python scheduler.py show       print the task definition without installing anything
+  python scheduler.py show           print the task definition without installing anything
+  python scheduler.py install-live   REAL money, Mon-Fri 17:45 Kuwait; only after live_trade.py --arm
+  python scheduler.py remove-live
 
 Why 08:00 Kuwait (05:00 UTC): by then the US session has closed (4:15 pm New York is 00:15 Kuwait
 in winter, 23:15 in summer) and so has the daily crypto candle (midnight UTC is 03:00 Kuwait).
@@ -67,6 +69,52 @@ def task_xml(pythonw: Path, workdir: Path, first_day: date) -> str:
 """
 
 
+LIVE_TASK = r"\TradingBot\Live trading"
+LIVE_AT = "17:45:00+03:00"     # 17:45 Kuwait = 9:45 New York in winter, 10:45 in summer: inside market hours
+
+
+def live_task_xml(pythonw: Path, workdir: Path, first_day: date) -> str:
+    """Monday-Friday at 17:45 Kuwait: REAL orders, only if live trading is armed (live_trade.py --arm).
+    A missed run is NOT started later: outside market hours it couldn't trade anyway."""
+    xml = task_xml(pythonw, workdir, first_day)
+    xml = xml.replace(f"T{RUN_AT}", f"T{LIVE_AT}")
+    xml = xml.replace("<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>",
+                      "<ScheduleByWeek><WeeksInterval>1</WeeksInterval><DaysOfWeek><Monday /><Tuesday />"
+                      "<Wednesday /><Thursday /><Friday /></DaysOfWeek></ScheduleByWeek>")
+    xml = xml.replace("<StartWhenAvailable>true</StartWhenAvailable>", "<StartWhenAvailable>false</StartWhenAvailable>")
+    xml = xml.replace("<Arguments>paper_trade.py</Arguments>", "<Arguments>live_trade.py --live --scheduled</Arguments>")
+    return xml.replace("daily paper trading run (fake money)", "LIVE trading run with REAL money (Mon-Fri)")
+
+
+def install_live() -> int:
+    import live_trade
+    import yaml
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    if not live_trade.is_armed(cfg):
+        print("Live trading is not armed. First run:  .venv\\Scripts\\python live_trade.py --arm")
+        return 2
+    xml = live_task_xml(_pythonw(), ROOT, date.today() + timedelta(days=1))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "task.xml"
+        path.write_text(xml, encoding="utf-16")
+        res = subprocess.run(["schtasks", "/Create", "/TN", LIVE_TASK, "/XML", str(path), "/F"],
+                             capture_output=True, text=True)
+    print((res.stdout + res.stderr).strip())
+    if res.returncode == 0:
+        print("REAL-money trading will run Monday to Friday at 17:45 Kuwait time. Stop it with "
+              "unschedule_live.bat (and python live_trade.py --disarm).")
+    return res.returncode
+
+
+def remove_live() -> int:
+    if subprocess.run(["schtasks", "/Query", "/TN", LIVE_TASK], capture_output=True).returncode != 0:
+        print("No live trading task is scheduled.")
+        return 0
+    res = subprocess.run(["schtasks", "/Delete", "/TN", LIVE_TASK, "/F"], capture_output=True, text=True)
+    print((res.stdout + res.stderr).strip())
+    return res.returncode
+
+
 def _pythonw() -> Path:
     exe = ROOT / ".venv" / "Scripts" / "pythonw.exe"
     if not exe.exists():
@@ -117,6 +165,10 @@ if __name__ == "__main__":
         sys.exit(install())
     if cmd == "remove":
         sys.exit(remove())
+    if cmd == "install-live":
+        sys.exit(install_live())
+    if cmd == "remove-live":
+        sys.exit(remove_live())
     if cmd == "show":
         print(task_xml(ROOT / ".venv" / "Scripts" / "pythonw.exe", ROOT, date.today()))
         sys.exit(0)

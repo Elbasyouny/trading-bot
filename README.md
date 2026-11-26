@@ -4,8 +4,9 @@ A trend-following bot for US stocks/ETFs (exchange-traded funds) and a little cr
 traded through Binance. It runs on your own Windows PC. A local Llama model (through
 Ollama) will later read news headlines and can veto or resize buys, but never force one.
 
-**Where things stand:** Steps 1 to 3 are done: backtester + unit tests, paper trading, and
-the Llama news analyst. Fine-tuning and live trading are Steps 4 and 5 (see the roadmap).
+**Where things stand:** Steps 1, 2, 3 and 5 are done: backtester + unit tests, paper trading,
+the Llama news analyst, and live trading (built and tested, OFF until you turn it on). Step 4,
+fine-tuning, is still to do (see the roadmap).
 
 ## One-click launchers (double-click in Explorer)
 
@@ -17,7 +18,12 @@ the Llama news analyst. Fine-tuning and live trading are Steps 4 and 5 (see the 
 | `status.bat` | Both paper accounts at a glance. Downloads nothing, changes nothing |
 | `schedule_daily.bat` | Windows Task Scheduler task: paper trading every day at 08:00 Kuwait time, and as soon as possible after a missed start |
 | `unschedule.bat` | Removes that task (the paper accounts are kept) |
-| `check_llama.bat` | Checks Ollama runs, downloads the model from `config.yaml`, scores two test headlines |
+| `check_llama.bat` | Checks Ollama runs, downloads the model from `config.yaml`, scores test headlines |
+| `live_dry_run.bat` | Live trading, dry run: what the bot would buy/sell with your real account now. Sends nothing |
+| `live_check.bat` | Read-only test of your Binance API key: its permissions and your balances |
+| `live_testnet.bat` | Buys and sells a little BTC/ETH on the Binance spot testnet (fake money) |
+| `live_trade.bat` | **REAL orders.** Shows the plan, then you type a confirmation |
+| `schedule_live.bat` / `unschedule_live.bat` | **REAL money** every weekday at 17:45 Kuwait (only after `--arm`) / stop it |
 
 ## Setup (Windows)
 
@@ -57,6 +63,9 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `backtest.py` | Replays history day by day through `engine.py` |
 | `run_backtest.py` | Runs the backtests and writes the report and chart |
 | `paper_trade.py` | Paper trading: two fake accounts on real prices, through the same `engine.py` |
+| `live_trade.py` | Live trading with your Binance account (dry run by default), same engine and risk guard |
+| `binance_api.py` | Small Binance client: spot + Stocks API, request signing, endpoint allow-list, full request log |
+| `.env.example` | Template for `.env`, where your API keys go (never committed) |
 | `scheduler.py` | Creates/removes the daily Task Scheduler task (used by the .bat files) |
 | `news.py` | Keeps a growing headline archive (Google News RSS + Yahoo Finance) in `data/news/headlines.csv` |
 | `llm.py` | Scores headlines with Llama through Ollama, saved in `data/news/scores.csv`; turns them into daily scores |
@@ -127,6 +136,75 @@ Details the backtest doesn't need:
   `llm.weight` = 0.3. Llama can veto a buy (a strongly negative score drops it under the 0.5
   buy threshold) or resize it, but never buys something the trend rule rejects.
 
+## Live trading with your Binance account (Step 5)
+
+Nothing real happens unless **you** start it. The bot never places a real order on its own
+initiative, and nobody turns live mode on for you.
+
+**How a live run works** (during US market hours):
+
+1. Downloads prices; the decision day is the latest finished US session, as in paper trading.
+2. Reads your balances and live prices from Binance. The bot manages only its **own** money: a
+   ledger that starts at `live.capital_cap` (now $50) plus the coins and shares it bought itself.
+   Anything else in your account is not the bot's and is never sold.
+3. The same strategy, engine and risk guard as the backtest and paper accounts decide
+   (`live.strategy: baseline`; switch to `llama` only if paper trading shows it's better).
+4. Sells first, then buys, all plain MARKET orders:
+   - **Crypto:** Binance spot. Buys are for a USDT amount, sells for a coin quantity.
+   - **Stocks:** the Binance Stocks API (`/sapi/v1/equity/order/place`). Buys are for a dollar
+     amount (fractional shares), sells for a share quantity. `tokenize=false`, so you hold plain
+     shares, not tokens.
+   - Stock market orders only work in regular hours (9:30-16:00 New York), so run it at
+     **17:35-23:55 Kuwait in winter, 16:35-22:55 in summer**, Monday to Friday.
+
+**Safety, checked in code before anything is sent:**
+
+- **Endpoint allow-list.** `binance_api.py` can only call plain spot orders, Stocks API orders,
+  and read-only account endpoints. Margin, futures, loans, withdrawals and transfers are
+  unreachable, even by a bug.
+- **API key check before every live run.** The bot reads the key's permissions from Binance and
+  refuses to trade if withdrawals, futures, margin loans, transfers or options are enabled, or
+  if IP restriction is off.
+- **Hard limits right before every order:** the bot's holdings never go above `capital_cap` (even
+  after profits). It never spends more than its own cash or the wallet's real balance, and never
+  sells more than it owns or the wallet holds. All the risk guard limits apply too.
+- **Each decision day is traded once.** Running it twice does nothing. State is saved after
+  every fill, so a crash or a stock order still open is picked up by the next run.
+- **Real orders need a typed confirmation** (`REAL ORDERS UP TO $50`). Scheduled runs only work
+  after you arm them yourself with a typed confirmation, and raising the cap needs arming again.
+- **Logs:** every request and response goes to `live/binance_api.jsonl` (no keys, no
+  signatures); runs go to `live/live_trade.log`, and fills to `live/trades.csv`.
+
+**Steps to go live (in this order):**
+
+1. **Binance app:** enable Binance Stocks, sign the US stock trading disclaimer (orders are
+   rejected until you do), and put the money in **USDT in your Spot wallet** (for $50, $50 of USDT).
+2. **Read-only key:** binance.com > Profile > API Management > Create API (System generated).
+   Tick **only "Enable Reading"**, and set "Restrict access to trusted IPs only" to your home IP.
+   Copy `.env.example` to `.env` and paste the key and secret there (never anywhere else).
+   Run `live_check.bat`: it shows the key's permissions and your balances.
+3. **Testnet (fake money):** log in at https://testnet.binance.vision, generate an HMAC key, put
+   it in `.env` as `BINANCE_TESTNET_*`, and run `live_testnet.bat`. It buys and sells a little
+   BTC and ETH through the same order code.
+4. **Trading key:** edit the key (or make a new one) to also tick **"Enable Spot & Margin
+   Trading"**. **Withdrawals stay DISABLED, IP restriction stays ON**, and nothing else is ticked.
+   (The permission is named "Spot & Margin", but the bot can't reach margin endpoints.) Run
+   `live_check.bat` again: it should say "OK for the bot".
+5. **First real run:** during US market hours, run `live_dry_run.bat` to see the plan, then
+   `live_trade.bat` and type the confirmation. Check the result in the Binance app and in
+   `live/trades.csv`.
+6. **Automatic (optional):** `.venv\Scripts\python live_trade.py --arm`, then `schedule_live.bat`.
+   To stop: `unschedule_live.bat`.
+
+If your home IP address changes, Binance rejects the key (error -2015). Add the new IP to the
+key's trusted list.
+
+**What couldn't be tested without your account:** Binance has no stock sandbox. The stock order
+code follows Binance's published API specification and is unit-tested, but the first real stock
+order is its first real test. In particular, holdings should appear in your wallet as `EQ_<ticker>`
+(per the docs); `live_check.bat` will show whether they do. Start with a small cap and watch the
+first runs.
+
 ## How to read the report
 
 - **In-sample vs out-of-sample.** Change settings while looking only at the
@@ -178,7 +256,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 76 tests (no internet or Ollama needed). The engine and risk guard tests check:
+`python -m pytest` runs 108 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that
@@ -203,6 +281,22 @@ are parsed safely (anything malformed counts as 0); a headline published after 2
 only counts from the next day; and if Ollama is down or the news step breaks, the run
 continues and the llama account trades like baseline.
 
+The live trading tests (fake broker, fake network) check:
+- **The gates:** a dry run sends nothing; no typed confirmation means nothing is sent; nothing
+  happens when the US market is closed (night, before the open, weekends); each decision day is
+  traded once.
+- **Money limits:** the cap holds even with $100,000 in the account, and even after $10,000 of
+  profits (proved by removing the check: the test then fails, with $9,142 bought on a $50 cap);
+  buys never exceed the wallet's cash; every order respects the risk guard.
+- **Whose holdings:** the bot never sells coins or shares it didn't buy, and follows the wallet
+  if you sold some by hand.
+- **Kill switch and open orders:** the kill switch sells everything; a stock order still open
+  is counted once, when it finishes.
+- **The Binance client:** the signature matches Binance's documented example; margin, futures,
+  withdrawal, transfer and loan endpoints can't be called; the log never contains the key,
+  secret or signature; orders are plain MARKET orders (stocks: dollar amount, `tokenize=false`);
+  unsafe API keys are refused; quantities round down to the exchange's step.
+
 ## Roadmap
 
 1. **Backtester + tests** ← done
@@ -214,7 +308,7 @@ continues and the llama account trades like baseline.
    the price did over the next 5 trading days, on the RTX 4070 (12 GB VRAM, video
    memory). Used only if it beats the untuned model on held-out data.
 5. **Live, small:** `live_trade.py` sends real orders through the Binance Stocks API
-   and Binance spot, with a small capital cap. Off by default; only you turn it on.
+   and Binance spot, with a small capital cap. Off by default; only you turn it on ← built
 
 **API key safety (Step 5):** create Binance keys with **withdrawals disabled** and
 **IP restriction on**, and keep them in a `.env` file (never in the code, never in git).

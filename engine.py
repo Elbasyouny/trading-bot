@@ -136,6 +136,9 @@ def _decide_orders(acct: Account, guard: RiskGuard, strategy: TrendMomentumStrat
     return guard.filter_orders(date, guard.fit_to_limits(date, orders, holdings, px_now, equity))
 
 
+decide_orders = _decide_orders   # public name: live_trade.py uses the same rebalance decision
+
+
 def step_day(acct: Account, guard: RiskGuard, strategy: TrendMomentumStrategy, costs: Costs,
              crypto: set, date, open_row: pd.Series, closes_hist: pd.DataFrame, value_row: pd.Series,
              rebalance_every: int, min_trade_pct: float, llm_row: pd.Series | None = None,

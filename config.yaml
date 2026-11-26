@@ -54,6 +54,12 @@ llm:
   news_window_days: 3         # average the scores of headlines from the last 3 days
   max_new_headlines_per_run: 1000   # about 380 new a day; scoring takes ~0.4 s each on the RTX 4070
 
+# ---------- Live trading with your real Binance account (OFF unless you start it) ----------
+live:
+  capital_cap: 50             # USD. The most of your money the bot will ever have invested
+  cash_asset: USDT            # stablecoin that pays for crypto (BTCUSDT, ETHUSDT) and stocks
+  strategy: baseline          # baseline or llama (switch only if paper trading shows llama is better)
+
 # ---------- Paper trading (fake money, real prices) ----------
 paper:
   start_cash: 1000
