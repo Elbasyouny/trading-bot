@@ -1,0 +1,60 @@
+# ---------- What to trade ----------
+stocks: [SPY, QQQ, AAPL, MSFT, NVDA, GOOGL, AMZN]   # US stocks and ETFs (exchange-traded funds)
+crypto: [BTCUSDT, ETHUSDT]                          # Binance spot pairs
+benchmark: SPY        # what we compare against: just buying the S&P 500 and holding it
+
+# How news searches refer to each symbol (used by the Llama news analyst)
+names:
+  SPY: "S&P 500"
+  QQQ: "Nasdaq 100"
+  AAPL: "Apple"
+  MSFT: "Microsoft"
+  NVDA: "Nvidia"
+  GOOGL: "Alphabet Google"
+  AMZN: "Amazon"
+  BTCUSDT: "Bitcoin"
+  ETHUSDT: "Ethereum"
+
+start_date: "2015-01-01"
+out_of_sample_start: "2022-01-01"   # results after this date are the "honest" test (see README)
+start_cash: 1000
+
+# ---------- Trading costs (Binance) ----------
+costs:
+  stock_commission: 0.0       # Binance Stocks: zero commission
+  stock_slippage_pct: 0.10    # new service, unknown fill quality: assume slightly worse prices
+  crypto_fee_pct: 0.10        # Binance standard spot fee
+  crypto_slippage_pct: 0.05
+
+# ---------- Strategy ----------
+strategy:
+  fast_ma: 50                 # days in the short moving average
+  slow_ma: 200                # days in the long moving average
+  momentum_lookback: 126      # about 6 months of trading days
+  vol_lookback: 60
+  llm_weight: 0.0             # 0 = backtests ignore Llama (the "llama" paper account uses llm.weight)
+  rebalance_every: 5          # trading days between rebalances (5 = weekly)
+  min_trade_pct: 0.03         # skip adjustments smaller than 3% of the account
+
+# ---------- Risk guard (hard limits the AI can never override) ----------
+risk:
+  max_position_pct: 0.25
+  max_crypto_pct: 0.20        # "a little crypto": at most 20% of the account
+  max_gross_exposure: 0.95
+  daily_loss_limit_pct: 0.03
+  max_drawdown_kill_pct: 0.20
+  max_orders_per_day: 10
+  max_order_value: 10000
+  min_order_value: 5
+
+# ---------- Llama news analyst (runs locally through Ollama) ----------
+llm:
+  model: "llama3.1:8b"
+  weight: 0.3                 # how much Llama's opinion counts in the "llama" paper account
+  news_window_days: 3         # average the scores of headlines from the last 3 days
+  max_new_headlines_per_run: 300
+
+# ---------- Paper trading (fake money, real prices) ----------
+paper:
+  start_cash: 1000
+  run_llama_account: true     # run a second fake account that also uses Llama

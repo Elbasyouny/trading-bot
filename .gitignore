@@ -1,0 +1,17 @@
+# Python virtual environment and caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets: Binance API keys live in .env and must never be committed
+.env
+.env.*
+!.env.example
+
+# Generated files (the scripts re-create them)
+data/
+results/
+paper/
+logs/
+*.log
