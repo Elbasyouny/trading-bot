@@ -60,6 +60,7 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `strategy.py` | Decides what to hold: the weekly trend + momentum strategy (sized by inverse volatility), and the daily dip-buying strategy (`DipBuyStrategy`). Llama scores plug in here |
 | `universe.py` | The wider universe: Binance's list of ~6,300 fractional stocks, ranked by dollar volume, leveraged/inverse funds removed, prices in `data/universe/`. Keeps the pool's prices up to date for the daily paper account and live trading |
 | `research_daily.py` | Research only: backtests the daily bot against the weekly one and buy & hold, on your 9 symbols and (`--wide`) the wider universe. Writes `results/daily/` |
+| `research_hourly.py` | Research only: the daily bot vs the same rule checked every hour vs an hourly rule, on 2 years of hourly prices (`--download` first). Writes `results/hourly/` |
 | `risk.py` | The risk guard: hard limits the strategy and the AI can never override, plus the kill switch |
 | `engine.py` | Processes one trading day: fill yesterday's orders at today's open, value at the close, decide tomorrow's orders. Shared by the backtest and the paper trader |
 | `backtest.py` | Replays history day by day through `engine.py` |
@@ -273,6 +274,36 @@ kill switch. It is sensitive to costs (double the slippage and most of the profi
 wide-universe numbers are too good: the list only holds stocks that still exist and trade a lot
 today (survivorship bias). Only paper trading from now on is a fair test.
 
+## Research: checking every hour (`research_hourly.py`, nothing here trades)
+
+Hourly prices exist for only the last ~2 years (Yahoo keeps 730 days), all inside the
+out-of-sample period, so nothing was tuned: textbook settings, fixed before running. 500 stocks
+(crypto left out), $1,000, the same costs and risk limits; the 10-orders-a-day limit counts over
+the whole day. A decision uses the price at the end of an hour and fills at the next hour's open.
+
+- **daily:** the current bot (decides from the closing prices, trades the next morning).
+- **daily-hourly:** the same rule checked every hour with the price at that moment.
+- **hourly:** the same rule on hour bars (2-hour RSI, 200-hour and 5-hour averages).
+
+Results, 15 Jan 2025 - 25 Nov 2026 (SPY: +11.9% a year, worst drop -18.8%):
+
+| Bot | Per year | Worst drop | Trades a week | Win % | Avg trade | Days held | Kill switch |
+|---|---|---|---|---|---|---|---|
+| daily | -7.7% | -20.9% | 0.9 | 48% | -1.78% | 6.4 | Mar 2025 |
+| daily-hourly | +10.8% | -20.5% | 9.5 | 64% | +0.27% | 4.7 | Mar 2026 |
+| hourly | -6.5% | -19.6% | 12.7 | 53% | -0.11% | 1.2 | Jul 2025 (order limit hit on 106 days) |
+| daily-hourly, 2x costs | +4.7% | -19.9% | 9.1 | 62% | +0.14% | 4.7 | Mar 2026 |
+| *kill switch off (research only):* daily | -7.6% | -26.5% | 11.0 | 58% | -0.09% | 6.3 | - |
+| *kill switch off:* daily-hourly | +3.5% | -34.6% | 14.6 | 63% | +0.08% | 4.8 | - |
+| *kill switch off:* hourly | -22.1% | -46.7% | 48.1 | 54% | -0.11% | 1.2 | - |
+
+What it says: checking the daily rule every hour did best of the three. Most of the gain comes
+from buying the dip during the day it happens instead of the next morning; selling the same day
+was rare (2% of trades). Its +10.8% is partly luck: the kill switch stopped it in March 2026,
+just before more losses (without it: +3.5% a year and a -34.6% drop). The hourly rule loses money
+(too many trades, costs, the order limit). None beat simply holding SPY. Two years is short, and
+the survivorship bias of the wide list still applies.
+
 ## Risk guard (in `config.yaml` under `risk:`)
 
 - No single symbol over 25% of the account; all crypto together at most 20%.
@@ -303,7 +334,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 141 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
+`python -m pytest` runs 144 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that
