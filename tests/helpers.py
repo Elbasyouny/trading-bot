@@ -32,7 +32,7 @@ class AlwaysBuy(TrendMomentumStrategy):
     def warmup(self) -> int:
         return 1
 
-    def target_weights(self, closes_hist, llm_scores=None):
+    def target_weights(self, closes_hist, llm_scores=None, held=None):
         cols = closes_hist.columns
         return pd.Series(1.0 / len(cols), index=cols)
 
@@ -48,7 +48,7 @@ class RandomWeights(TrendMomentumStrategy):
     def warmup(self) -> int:
         return 1
 
-    def target_weights(self, closes_hist, llm_scores=None):
+    def target_weights(self, closes_hist, llm_scores=None, held=None):
         w = self.rng.dirichlet(np.ones(closes_hist.shape[1])) * self.rng.uniform(0.3, 2.0)
         return pd.Series(w, index=closes_hist.columns)
 

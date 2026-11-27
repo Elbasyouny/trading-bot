@@ -42,7 +42,7 @@ def during_session(day=DAY, hour_utc: int = 15) -> datetime:
 
 
 class AlwaysCash(AlwaysBuy):
-    def target_weights(self, closes_hist, llm_scores=None):
+    def target_weights(self, closes_hist, llm_scores=None, held=None):
         return pd.Series(0.0, index=closes_hist.columns)
 
 

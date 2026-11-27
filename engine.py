@@ -96,9 +96,10 @@ def _decide_orders(acct: Account, guard: RiskGuard, strategy: TrendMomentumStrat
                    date, closes_hist: pd.DataFrame, px_now: pd.Series, equity: float,
                    min_trade_pct: float, llm_row: pd.Series | None) -> list[Order]:
     lim = guard.limits
-    target_w = guard.clamp_weights(strategy.target_weights(closes_hist, llm_row))
     holdings = {s: q * px_now[s] for s, q in acct.positions.items()          # what each holding is worth now
                 if q > 0 and np.isfinite(px_now.get(s, np.nan))}
+    held = {s: v / equity for s, v in holdings.items()} if equity > 0 else {}
+    target_w = guard.clamp_weights(strategy.target_weights(closes_hist, llm_row, held=held))
     crypto_val = sum(v for s, v in holdings.items() if s in crypto)
     crypto_over = crypto_val > lim.max_crypto_pct * equity
     # Prices drift up between rebalances. If everything held is now worth more than

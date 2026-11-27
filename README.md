@@ -57,7 +57,9 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 |---|---|
 | `config.yaml` | Everything you can change: symbols, cash, costs, strategy settings, risk limits, Llama and paper settings |
 | `data.py` | Downloads daily prices: stocks from Yahoo Finance (yfinance), crypto from Binance's public klines (no keys needed) |
-| `strategy.py` | Decides what to hold (trend + momentum, sized by inverse volatility). Llama scores plug in here |
+| `strategy.py` | Decides what to hold: the weekly trend + momentum strategy (sized by inverse volatility), and the daily dip-buying strategy (`DipBuyStrategy`). Llama scores plug in here |
+| `universe.py` | The wider universe: Binance's list of ~6,300 fractional stocks, ranked by dollar volume, leveraged/inverse funds removed, prices in `data/universe/` |
+| `research_daily.py` | Research only: backtests the daily bot against the weekly one and buy & hold, on your 9 symbols and (`--wide`) the wider universe. Writes `results/daily/` |
 | `risk.py` | The risk guard: hard limits the strategy and the AI can never override, plus the kill switch |
 | `engine.py` | Processes one trading day: fill yesterday's orders at today's open, value at the close, decide tomorrow's orders. Shared by the backtest and the paper trader |
 | `backtest.py` | Replays history day by day through `engine.py` |
@@ -226,6 +228,36 @@ first runs.
   knowing they were the big winners of the last ten years. Any backtest on them
   looks better than the bot would have done if you had picked symbols in 2015.
 
+## Research: a daily bot (`research_daily.py`, nothing here trades)
+
+`DipBuyStrategy` decides every trading day: buy a stock in a long-term uptrend (above its
+200-day average) right after a sharp 1-2 day drop (2-day RSI under 10), sell it once it closes
+back above its 5-day average. Up to 5 positions of 18% each. Textbook settings (Connors, 2008),
+chosen before any test and not tuned. The same risk guard applies.
+
+Universe for the wide test (`universe.py`): the 400 most traded (in dollars) of Binance's
+fractional stocks plus the 100 most traded under $10, from Yahoo's screener (company shares only,
+so no leveraged ETFs). Each day only stocks over $1 trading $10M+ a day may be bought.
+
+Results (27 Nov 2026; costs as in `config.yaml`; win % = share of finished trades that made money):
+
+| Period | Bot | Per year | Worst drop | Trades a week | Win % | SPY per year |
+|---|---|---|---|---|---|---|
+| 2015-2021 | weekly, 9 symbols | 9.3% | -21.9% (kill switch 2019) | 0.7 | 80% | 16.8% |
+| 2015-2021 | daily, 9 symbols | 5.7% | -15.1% | 2.4 | 66% | 16.8% |
+| 2015-2021 | daily, 498 stocks | 3.9% | -22.9% (kill switch Nov 2018) | 5.9 | 64% | 16.8% |
+| 2015-2021 | daily, 498 stocks, 2x costs | 0.0% | -20.3% (kill switch Jul 2018) | 5.2 | 60% | 16.8% |
+| 2022-now, fresh | daily, 9 symbols | 4.2% | -13.6% | 2.6 | 65% | 10.1% |
+| 2022-now, fresh | daily, 498 stocks | 9.9% | -20.9% (kill switch Mar 2025) | 7.3 | 61% | 10.1% |
+| 2022-now, fresh | daily, 498 stocks, 2x costs | 3.1% | -21.2% (kill switch Mar 2025) | 7.3 | 59% | 10.1% |
+
+What it says: the daily bot wins about 6 trades in 10, but each win is small (+0.2% to +0.5% per
+trade on average) and it didn't beat holding SPY. With many stocks, a market-wide sell-off makes
+every stock "dip" at once, so it fills all 5 slots with falling stocks: that's what hit the 20%
+kill switch. It is sensitive to costs (double the slippage and most of the profit goes). And the
+wide-universe numbers are too good: the list only holds stocks that still exist and trade a lot
+today (survivorship bias). Only paper trading from now on is a fair test.
+
 ## Risk guard (in `config.yaml` under `risk:`)
 
 - No single symbol over 25% of the account; all crypto together at most 20%.
@@ -256,7 +288,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 108 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
+`python -m pytest` runs 125 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that

@@ -35,9 +35,9 @@ class RecordingStrategy(TrendMomentumStrategy):
         super().__init__()
         self.seen: list[pd.Timestamp] = []
 
-    def target_weights(self, closes_hist, llm_scores=None):
+    def target_weights(self, closes_hist, llm_scores=None, held=None):
         self.seen.append(closes_hist.index[-1])
-        return super().target_weights(closes_hist, llm_scores)
+        return super().target_weights(closes_hist, llm_scores, held)
 
 
 def scramble_after(opens, closes, k: int, seed: int = 1):
