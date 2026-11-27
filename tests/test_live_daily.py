@@ -36,7 +36,7 @@ def make_market(cols: dict) -> Market:
 def config(cap=1000.0) -> dict:
     cfg = yaml.safe_load((lt.ROOT / "config.yaml").read_text(encoding="utf-8"))
     cfg.update(stocks=["AAA"], crypto=["BTCUSDT"], benchmark="AAA")
-    cfg["live"].update(capital_cap=cap, strategy="daily")
+    cfg["live"].update(capital_cap=cap, strategy="daily", check_every_hour=False)
     return cfg
 
 

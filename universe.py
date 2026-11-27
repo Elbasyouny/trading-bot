@@ -243,6 +243,49 @@ def with_pool(market, day, log=print):
     return Market(**tables), list(frames), eligible
 
 
+QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
+
+
+def parse_quotes(resp: dict, by_yahoo: dict, now_utc) -> dict[str, float]:
+    """Prices from Yahoo's quote answer, only from TODAY's regular session (9:30 New York on):
+    before the open Yahoo still shows yesterday's close, which is not a price "now"."""
+    from datetime import datetime, time as dtime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    ny = ZoneInfo("America/New_York")
+    opened = datetime.combine(now_utc.astimezone(ny).date(), dtime(9, 30), tzinfo=ny)
+    out = {}
+    for q in ((resp or {}).get("quoteResponse") or {}).get("result") or []:
+        sym, px, t = by_yahoo.get(q.get("symbol")), q.get("regularMarketPrice"), q.get("regularMarketTime")
+        if not (sym and px and t) or float(px) <= 0:
+            continue
+        when = datetime.fromtimestamp(int(t), timezone.utc)
+        if opened <= when <= now_utc + timedelta(minutes=5):
+            out[sym] = float(px)
+    return out
+
+
+def live_prices(symbols: list[str], now_utc, log=print) -> dict[str, float]:
+    """The latest price of each stock in today's regular US session, from Yahoo's quote service:
+    200 stocks per request, about 2 seconds for 500. Stocks without a price from today are left out."""
+    from yfinance.data import YfData
+    by_yahoo = {yahoo_symbol(s): s for s in symbols}
+    ys, out, data = list(by_yahoo), {}, YfData()
+    for i in range(0, len(ys), 200):
+        part = ys[i:i + 200]
+        for wait in (10, 30, None):
+            try:
+                resp = data.get_raw_json(QUOTE_URL, params={
+                    "symbols": ",".join(part), "fields": "regularMarketPrice,regularMarketTime"})
+                out.update(parse_quotes(resp, by_yahoo, now_utc))
+                break
+            except Exception as e:
+                if wait is None:
+                    log(f"  Yahoo live prices failed for {len(part)} stocks ({e})")
+                    break
+                time.sleep(wait)
+    return out
+
+
 def may_buy(frames: dict[str, pd.DataFrame], calendar: pd.DatetimeIndex) -> pd.DataFrame:
     """Which stocks the daily bot may BUY on each day (dates x symbols, True/False): price at least
     $1 and a 60-day median of $10 million+ traded a day. Penny stocks and thinly traded ones have

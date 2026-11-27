@@ -164,6 +164,16 @@ initiative, and nobody turns live mode on for you.
      only of the stocks it holds or is about to trade, and the plan says **why** for each order
      ("2-day RSI 0.3: a sharp dip" or "closed above its 5-day average: it bounced"). With $50 that's
      up to 5 positions of about $9, just over Binance's $5 minimum order.
+   - `daily` with **`check_every_hour: true`** (now): the same rule, checked **every hour** with the
+     price at that moment as "today" (the best version in "Research: checking every hour" below).
+     Live prices for the ~500 stocks come from Yahoo's quote service (about 2 seconds for all of
+     them); only prices from today's regular session count. If Yahoo doesn't answer, only the
+     config stocks (priced by Binance) can be bought that hour. `live_trade.bat` shows the plan,
+     asks you to type `REAL ORDERS EVERY HOUR UP TO $50` once, then keeps running and checks every
+     hour until the close (leave the window open; close it to stop). The scheduled task runs from
+     17:45 Kuwait every hour until 23:45. The hard limits count over the whole day: at most 10
+     orders a day; the kill switch is checked every hour; falling 3% below the day's first check
+     stops new buys for the rest of the day.
    - `baseline` (weekly trend) or `llama` (the same plus Llama news).
 4. Sells first, then buys, all plain MARKET orders:
    - **Crypto:** Binance spot. Buys are for a USDT amount, sells for a coin quantity.
@@ -334,7 +344,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 144 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
+`python -m pytest` runs 153 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that

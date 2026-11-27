@@ -86,6 +86,11 @@ def live_task_xml(pythonw: Path, workdir: Path, first_day: date) -> str:
                       "<Wednesday /><Thursday /><Friday /></DaysOfWeek></ScheduleByWeek>")
     xml = xml.replace("<StartWhenAvailable>true</StartWhenAvailable>", "<StartWhenAvailable>false</StartWhenAvailable>")
     xml = xml.replace("<ExecutionTimeLimit>", "<WakeToRun>true</WakeToRun>\n    <ExecutionTimeLimit>")
+    # Again every hour until 23:45 Kuwait (15:45 New York in winter): one check an hour when
+    # live.check_every_hour is on; otherwise the later runs just say "already traded today".
+    xml = xml.replace("<CalendarTrigger>\n      <StartBoundary>",
+                      "<CalendarTrigger>\n      <Repetition><Interval>PT1H</Interval><Duration>PT6H</Duration>"
+                      "<StopAtDurationEnd>false</StopAtDurationEnd></Repetition>\n      <StartBoundary>")
     xml = xml.replace("<Arguments>paper_trade.py</Arguments>", "<Arguments>live_trade.py --live --scheduled</Arguments>")
     return xml.replace("daily paper trading run (fake money)", "LIVE trading run with REAL money (Mon-Fri)")
 
@@ -105,8 +110,8 @@ def install_live() -> int:
                              capture_output=True, text=True)
     print((res.stdout + res.stderr).strip())
     if res.returncode == 0:
-        print("REAL-money trading will run Monday to Friday at 17:45 Kuwait time, waking the PC from sleep "
-              "(not from shut down). Stop it with unschedule_live.bat.")
+        print("REAL-money trading will run Monday to Friday from 17:45 Kuwait time, every hour until 23:45, "
+              "waking the PC from sleep (not from shut down). Stop it with unschedule_live.bat.")
     return res.returncode
 
 

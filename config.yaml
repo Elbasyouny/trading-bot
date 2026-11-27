@@ -70,6 +70,7 @@ live:
   capital_cap: 50             # USD. The most of your money the bot will ever have invested
   cash_asset: USDT            # stablecoin that pays for crypto (BTCUSDT, ETHUSDT) and stocks
   strategy: daily             # daily (dip buying, decides every trading day), baseline (weekly trend) or llama
+  check_every_hour: true      # daily strategy: check the rule every hour with the price right now (research_hourly.py)
 
 # ---------- Paper trading (fake money, real prices) ----------
 paper:

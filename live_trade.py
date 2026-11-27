@@ -7,6 +7,11 @@
   python live_trade.py --arm        let scheduled runs (--live --scheduled) trade without typing each time.
   python live_trade.py --disarm     take that permission back.
 
+With live.check_every_hour: true (daily strategy), the same rule is checked EVERY HOUR with the
+price at that moment (Yahoo's live quotes for the ~500 stocks), so it can buy a dip the day it
+happens and sell a stock the hour it bounces. live_trade.bat then keeps running until the close,
+one check an hour, after ONE typed confirmation. Scheduled runs check once an hour too.
+
 A live run (during US market hours, e.g. 17:45 Kuwait time):
   1. Downloads prices. The decision day is the latest finished US session, like paper trading.
      With live.strategy: daily, also brings the ~500-stock pool (data/universe/pool.json) up to that day.
@@ -32,7 +37,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
+import time as _time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
@@ -55,6 +62,7 @@ ROOT = Path(__file__).resolve().parent
 LIVE_DIR = ROOT / "live"
 ENV_FILE = ROOT / ".env"
 US_SAFE_START, US_SAFE_END = time(9, 35), time(15, 55)   # trade inside 9:30-16:00 New York, with a margin
+KUWAIT = timezone(timedelta(hours=3))
 FORBIDDEN_KEY_PERMISSIONS = {
     "enableWithdrawals": "withdrawals", "enableFutures": "futures", "enableMargin": "margin loans",
     "permitsUniversalTransfer": "universal transfer", "enableInternalTransfer": "internal transfer",
@@ -330,14 +338,97 @@ def add_pool(cfg: dict, market: Market, day) -> tuple[Market, Pool]:
     return wide, Pool(symbols, eligible)
 
 
+def intraday_guard(guard: RiskGuard, equity: float, state: dict, today: str, lim: RiskLimits, when) -> None:
+    """The risk guard on the 2nd, 3rd... hourly check of a day: the kill switch counts every check,
+    and falling 3% below the day's first value stops new buys for the rest of the day."""
+    guard.peak_equity = equity if guard.peak_equity is None else max(guard.peak_equity, equity)
+    if not guard.killed and equity <= guard.peak_equity * (1 - lim.max_drawdown_kill_pct):
+        guard.killed = True
+        guard._log(when, f"KILL SWITCH: {1 - equity / guard.peak_equity:.1%} below peak. Selling everything, "
+                         f"trading stopped.")
+    start = state.get("day_start_equity") or equity
+    guard.buys_frozen = state.get("frozen_day") == today
+    if not guard.buys_frozen and equity <= start * (1 - lim.daily_loss_limit_pct):
+        guard.buys_frozen = True
+        state["frozen_day"] = today
+        guard._log(when, f"Down {equity / start - 1:.1%} since today's first check: no new buys for the rest of today.")
+
+
+def market_closed_for_today(now_utc: datetime) -> bool:
+    ny = now_utc.astimezone(NEW_YORK)
+    end = min(US_SAFE_END, (datetime.combine(ny.date(), us_close_time(ny.date())) - timedelta(minutes=5)).time())
+    return ny.weekday() >= 5 or ny.time() > end
+
+
+def live_every_hour(cfg: dict, market: Market, pool, make_broker, prices_now, typed,
+                    now_fn=lambda: datetime.now(timezone.utc), sleep=_time.sleep, folder: Path | None = None) -> int:
+    """live_trade.bat with check_every_hour: show the plan, ask ONE typed confirmation, then check
+    every hour until the market closes today, sending real orders without asking again.
+    Closing the window stops it (orders already filled stay; state is saved after every fill)."""
+    folder = folder or LIVE_DIR
+    cap = float(cfg["live"]["capital_cap"])
+    phrase = f"REAL ORDERS EVERY HOUR UP TO ${cap:,.0f}"
+    try:
+        plan = run_cycle(cfg, market, now_fn(), make_broker(), load_state(folder), execute=False, pool=pool,
+                         live_prices=prices_now())
+        print("\n" + plan["text"] + "\n")
+    except StopLive as e:
+        print(f"\n(No plan to show yet: {e})\n")
+    print(f"This keeps running and checks EVERY HOUR until the US market closes today, sending REAL orders\n"
+          f"(up to ${cap:,.2f} of your money) WITHOUT asking again. Leave this window open; close it to stop.")
+    if not typed(phrase):
+        print("Not confirmed. Nothing was sent.")
+        return 2
+    lock = folder / ".lock"
+    with RunLock(lock, stale_after_s=75 * 60):
+        while True:
+            now = now_fn()
+            ny = now.astimezone(NEW_YORK)
+            if market_closed_for_today(now):
+                log.info("The US market is closed for today. Done; start it again on the next trading day.")
+                return 0
+            if ny.time() < US_SAFE_START:
+                wait = (datetime.combine(ny.date(), US_SAFE_START, tzinfo=NEW_YORK) - ny).total_seconds()
+                log.info(f"Waiting {wait / 60:.0f} minutes for the market to open (9:35 New York) ...")
+                sleep(wait + 5)
+                continue
+            try:
+                res = run_cycle(cfg, market, now, make_broker(), load_state(folder), execute=True, confirm=None,
+                                save=lambda st: save_state(folder, st), pool=pool, live_prices=prices_now())
+                append_trades(folder, res["day"], res["fills"])
+                log.info(res["text"])
+                if res["fills"]:
+                    log.info(f"{len(res['fills'])} order(s) filled. Trades: {folder / 'trades.csv'}")
+            except StopLive as e:
+                log.warning(f"Skipped this hour: {e}")
+                if "No US session today" in str(e):
+                    return 0
+            except BinanceError as e:
+                log.error(f"Binance refused: {e}. Stopped the hourly checks; state was saved after every fill.")
+                return 1
+            except Exception as e:                          # e.g. the internet dropped: try again next hour
+                log.error(f"This hour's check failed ({e!r}); trying again next hour.")
+            nxt = now + timedelta(hours=1)
+            if market_closed_for_today(nxt):
+                log.info("The market closes before the next check. Done for today.")
+                return 0
+            log.info(f"Next check at {nxt.astimezone(NEW_YORK):%H:%M} New York "
+                     f"({nxt.astimezone(KUWAIT):%H:%M} Kuwait). Leave this window open.")
+            os.utime(lock)                                  # still running: the lock stays fresh
+            sleep(max((nxt - now_fn()).total_seconds(), 0))
+
+
 def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict | None, execute: bool,
-              confirm=None, save=None, check_hours: bool = True, pool: Pool | None = None) -> dict:
+              confirm=None, save=None, check_hours: bool = True, pool: Pool | None = None,
+              live_prices: dict | None = None) -> dict:
     """One live decision. execute=False only plans. confirm(plan_text) must return True before any
     real order. save(state) is called after every fill. Raises StopLive when a safety check fails.
-    pool: the daily strategy's extra stocks (live.strategy: daily); their prices must be in `market`."""
+    pool: the daily strategy's extra stocks (live.strategy: daily); their prices must be in `market`.
+    live_prices (live.check_every_hour): each stock's price right now, used as today's price."""
     crypto, stocks = list(cfg["crypto"]), list(cfg["stocks"])
     lc, sc = cfg["live"], cfg["strategy"]
     daily = lc.get("strategy") == "daily"
+    hourly = daily and bool(lc.get("check_every_hour"))
     core = stocks + crypto
     universe = core + ([s for s in pool.symbols if s not in core] if (daily and pool is not None) else [])
     every = 1 if daily else sc["rebalance_every"]
@@ -352,7 +443,12 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
         raise StopLive("No finished trading day in the price data.")
     dstr = str(day.date())
     state = state or new_state(cap, dstr)
-    if state.get("last_decision_day") == dstr:
+    now_ny = now_utc.astimezone(NEW_YORK)
+    today, slot = str(now_ny.date()), f"{now_ny:%Y-%m-%d %H}:00"
+    if hourly and state.get("last_hour_slot") == slot:
+        return {"status": "done", "day": dstr, "orders": [], "fills": [],
+                "text": f"Already checked in this hour ({now_ny:%H}:00-{now_ny:%H}:59 New York). Next check next hour."}
+    if not hourly and state.get("last_decision_day") == dstr:
         return {"status": "done", "day": dstr, "orders": [], "fills": [],
                 "text": f"Already traded for the {dstr} session. Nothing to do until the next one closes."}
     if execute and check_hours and broker.has_stocks:
@@ -381,6 +477,15 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
     px_symbols = list(dict.fromkeys(universe + held_now))
     last_close = market.raw_closes.reindex(columns=px_symbols).loc[day]
     prices = pd.Series({s: snap.prices.get(s, np.nan) for s in px_symbols}, dtype=float)
+    now_row = None
+    if hourly:                                                          # every stock's price right now
+        now_row = pd.Series({s: (live_prices or {}).get(s, snap.prices.get(s, np.nan)) for s in universe}, dtype=float)
+        for c in crypto:
+            now_row[c] = snap.prices.get(c, np.nan)
+        if not now_row[[s for s in universe if s not in crypto]].notna().any():
+            raise StopLive("No live stock prices from Yahoo for today's session yet (before 9:30 New York, "
+                           "or Yahoo didn't answer). Nothing was sent; the next hourly check tries again.")
+        prices = prices.fillna(now_row.reindex(prices.index))
     prices = prices.fillna(last_close)                                  # no live quote: last close
     positions = reconcile(state["positions"], snap.wallet_qty)
     unknown = [s for s, q in positions.items() if q > 0 and not np.isfinite(prices.get(s, np.nan))]
@@ -393,8 +498,13 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
     if state.get("guard"):
         guard.load_state(state["guard"])
     n_events = len(guard.events)
-    guard.update_equity(day, equity)
-    rebalance = rebalance_due(market, state.get("last_rebalance_day"), day, every)
+    if hourly and state.get("guard_day") == today:
+        intraday_guard(guard, equity, state, today, lim, day)
+    else:
+        guard.update_equity(day, equity)        # once a day: the daily-loss freeze and the kill switch
+        if hourly:
+            state.update(guard_day=today, day_start_equity=equity, frozen_day=today if guard.buys_frozen else None)
+    rebalance = hourly or rebalance_due(market, state.get("last_rebalance_day"), day, every)
     reasons = {}
     if guard.killed:
         orders = guard.filter_orders(day, [Order(s, -q, prices[s]) for s, q in positions.items() if q > 0])
@@ -403,7 +513,11 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
         i = market.closes.index.get_loc(day)
         closes_hist = market.closes[universe].iloc[: i + 1]
         llm_row = None
-        if daily:
+        if hourly:      # past closes (split-adjusted, like the research) + the price right now as "today"
+            past = market.raw_closes[universe].iloc[max(i - 300, 0): i + 1]
+            closes_hist = pd.concat([past, now_row.to_frame(pd.Timestamp(today)).T])
+            strategy = make_daily_strategy(cfg, pool.eligible.loc[:day] if pool is not None else None)
+        elif daily:
             strategy = make_daily_strategy(cfg, pool.eligible if pool is not None else None)
         else:
             strategy = make_strategy(cfg, llama=lc.get("strategy") == "llama")
@@ -431,6 +545,10 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
                if pool is not None else len(universe))
         lines.append(f"  Daily strategy: looked at {n_stocks} stocks and {len(crypto)} crypto; {int(may)} of them "
                      f"may be bought ($1+ and $10 million+ traded a day).")
+    if hourly:
+        priced = int(now_row.notna().sum())
+        lines.append(f"  Every-hour check at {now_ny:%H:%M} New York: {priced} of {len(universe)} have a price "
+                     f"from today's session (the rest can't be bought this hour).")
     lines += [f"  holds {s}: {q:.8g} = ${holdings[s]:,.2f}" for s, q in positions.items() if q > 0]
     lines += [f"  RISK GUARD: {m}" for _, m in guard.events[n_events:]]
     if not rebalance and not guard.killed:
@@ -452,8 +570,13 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
         raise StopLive("Not confirmed. Nothing was sent.")
     state["guard"] = guard.state()
     state["positions"] = positions
-    fills = execute_orders(orders, broker, snap, state, cap, lim, set(crypto), save)
+    counted = state.get("orders_today") or {}
+    already = counted.get("n", 0) if counted.get("day") == today else 0     # the 10-a-day limit is per DAY
+    fills = execute_orders(orders, broker, snap, state, cap, lim, set(crypto), save, already_sent=already)
+    state["orders_today"] = {"day": today, "n": already + len(fills)}
     state["last_decision_day"] = dstr
+    if hourly:
+        state["last_hour_slot"] = slot
     if rebalance and not guard.killed:
         state["last_rebalance_day"] = dstr
     save(state)
@@ -465,9 +588,10 @@ DONE = ("FILLED", "CANCELED", "EXPIRED", "REJECTED")
 
 
 def execute_orders(orders: list[Order], broker, snap: Snapshot, state: dict, cap: float,
-                   lim: RiskLimits, crypto: set, save) -> list[Fill]:
-    """Send the orders: sells first, then buys. Every hard rule is checked again here."""
-    fills, sent = [], 0
+                   lim: RiskLimits, crypto: set, save, already_sent: int = 0) -> list[Fill]:
+    """Send the orders: sells first, then buys. Every hard rule is checked again here.
+    already_sent: orders sent earlier today (hourly checks), counted toward the daily limit."""
+    fills, sent = [], already_sent
     sells = [o for o in orders if not o.is_buy]
     buys = [o for o in orders if o.is_buy]
 
@@ -594,6 +718,14 @@ def confirm_by_typing(phrase: str):
         print(f"These are REAL orders with your money. To send them, type exactly:  {phrase}")
         return input("> ").strip() == phrase
     return ask
+
+
+def type_to_confirm(phrase: str) -> bool:
+    if not sys.stdin or not sys.stdin.isatty():
+        print("No keyboard to confirm with: nothing sent.")
+        return False
+    print(f"To start, type exactly:  {phrase}")
+    return input("> ").strip() == phrase
 
 
 def cmd_check(cfg: dict, env: dict) -> int:
@@ -736,20 +868,33 @@ def main(argv: list[str] | None = None) -> int:
             if day is not None:
                 market, pool = add_pool(cfg, market, day)
         extra = pool.symbols if pool is not None else ()
+        hourly = daily and bool(cfg["live"].get("check_every_hour"))
+
+        def prices_now():
+            if not hourly:
+                return None
+            from universe import live_prices
+            return live_prices(list(stocks) + [s for s in extra if s not in stocks], datetime.now(timezone.utc),
+                               log=log.warning)
+
         state = load_state(LIVE_DIR)
         if not args.live:
             day = latest_finished_day(only(market, stocks + crypto), now, bool(crypto))
             broker = (BinanceBroker(client, cfg, extra_stocks=extra) if client.has_keys
                       else OfflineBroker(market, day, (state or {}).get("positions", {})))
-            res = run_cycle(cfg, market, now, broker, state, execute=False, pool=pool)
+            res = run_cycle(cfg, market, now, broker, state, execute=False, pool=pool, live_prices=prices_now())
             log.info(res["text"] + "\n(Dry run: nothing was sent. Real orders need --live.)")
             return 0
 
         cap = float(cfg["live"]["capital_cap"])
+        if hourly and not args.scheduled:
+            return live_every_hour(cfg, market, pool, lambda: BinanceBroker(client, cfg, extra_stocks=extra),
+                                   prices_now, type_to_confirm)
         confirm = None if args.scheduled else confirm_by_typing(f"REAL ORDERS UP TO ${cap:,.0f}")
         with RunLock(LIVE_DIR / ".lock"):
             res = run_cycle(cfg, market, now, BinanceBroker(client, cfg, extra_stocks=extra), state, execute=True,
-                            confirm=confirm, save=lambda s: save_state(LIVE_DIR, s), pool=pool)
+                            confirm=confirm, save=lambda s: save_state(LIVE_DIR, s), pool=pool,
+                            live_prices=prices_now())
             append_trades(LIVE_DIR, res["day"], res["fills"])
         log.info(res["text"])
         if res["status"] == "traded":
