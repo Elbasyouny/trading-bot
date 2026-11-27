@@ -9,14 +9,17 @@
 
 A live run (during US market hours, e.g. 17:45 Kuwait time):
   1. Downloads prices. The decision day is the latest finished US session, like paper trading.
+     With live.strategy: daily, also brings the ~500-stock pool (data/universe/pool.json) up to that day.
   2. Reads your balances and live prices from Binance. The bot manages only its OWN money: a ledger
      that starts with live.capital_cap from config.yaml, plus the coins and shares it bought itself.
      Anything else in your account is not the bot's and is never touched.
-  3. The same strategy, engine and risk guard as the backtest and the paper accounts decide.
+  3. The same strategy, engine and risk guard as the backtest and the paper accounts decide:
+     weekly (baseline/llama: every 5 trading days) or daily (DipBuyStrategy: every trading day).
   4. Sells first, then buys, as plain MARKET orders: crypto on Binance spot, stocks on Binance Stocks.
 
 Hard rules, checked again right before every order, whatever the strategy or Llama says:
-  - only the symbols in config.yaml; only spot and plain stock orders (no margin, futures, loans);
+  - only the symbols in config.yaml (daily: plus the pool, plain company shares you can buy in
+    fractions, no funds); only spot and plain stock orders (no margin, futures, loans);
   - the API key must have withdrawals DISABLED and IP restriction ON, or nothing is sent;
   - the bot's holdings never go above live.capital_cap; it never spends more than its own cash
     or more than the wallet holds;
@@ -31,8 +34,8 @@ import json
 import logging
 import sys
 import uuid
-from dataclasses import dataclass
-from datetime import datetime, time, timezone
+from dataclasses import dataclass, fields
+from datetime import datetime, time, timedelta, timezone
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -42,9 +45,10 @@ import pandas as pd
 import yaml
 
 from binance_api import MAINNET, SPOT_TESTNET, BinanceClient, BinanceError, floor_to_step, fmt_decimal, load_env
-from data import Market, load_market
+from data import Market, _split_columns, load_market
 from engine import Account, decide_orders
-from paper_trade import NEW_YORK, AlreadyRunning, RunLock, _write_atomic, latest_finished_day, make_strategy
+from paper_trade import (NEW_YORK, AlreadyRunning, RunLock, _write_atomic, latest_finished_day, make_daily_strategy,
+                         make_strategy)
 from risk import Order, RiskGuard, RiskLimits
 
 ROOT = Path(__file__).resolve().parent
@@ -88,19 +92,28 @@ class Fill:
     price: float = 0.0
 
 
+@dataclass
+class Pool:
+    """The daily strategy's wider list of stocks (beyond config.yaml)."""
+    symbols: list           # stock symbols added to the universe
+    eligible: pd.DataFrame  # dates x symbols, True = may be BOUGHT that day ($1+, $10M+ a day); selling is always allowed
+
+
 # ----------------------------------------------------------------------------- talking to Binance
 
 class BinanceBroker:
     """Reads balances and prices, and sends plain MARKET orders. Stocks are skipped on the testnet
     (Binance has no stock sandbox)."""
 
-    def __init__(self, client: BinanceClient, cfg: dict, testnet: bool = False):
+    def __init__(self, client: BinanceClient, cfg: dict, testnet: bool = False, extra_stocks=()):
         self.c, self.testnet = client, testnet
         self.cash_asset = cfg["live"]["cash_asset"]
         self.crypto = list(cfg["crypto"])
         self.stocks = [] if testnet else list(cfg["stocks"])
+        self.extra = [] if testnet else [s for s in extra_stocks if s not in self.stocks]   # the daily pool
         self.spot_rules = self.c.spot_rules(self.crypto) if self.crypto else {}
-        self.eq_rules = self.c.equity_rules(self.stocks) if (self.stocks and client.has_keys) else {}
+        tradable = self.stocks + self.extra
+        self.eq_rules = self.c.equity_rules(tradable) if (tradable and client.has_keys) else {}
 
     @property
     def has_stocks(self) -> bool:
@@ -121,20 +134,33 @@ class BinanceBroker:
         if symbol in self.spot_rules:
             return self.spot_rules[symbol]["trading"]
         if symbol in self.eq_rules:
-            return self.eq_rules[symbol]["tradability"] in ("BUY_SELL", side)
+            r = self.eq_rules[symbol]
+            # Buys are dollar amounts: only stocks you can own in fractions.
+            return r["tradability"] in ("BUY_SELL", side) and (side == "SELL" or r["fractionable"])
         return False
 
-    def snapshot(self) -> Snapshot:
+    def quotes(self, symbols) -> dict:
+        """Live stock prices (middle of the best bid and ask). Stocks without a quote are left out."""
+        prices = {}
+        if not self.c.has_keys:
+            return prices
+        for s in symbols:
+            if s not in self.stocks and s not in self.extra:
+                continue
+            q = self.c.equity_quote(s)
+            if q and float(q.get("bidPrice") or 0) > 0 and float(q.get("askPrice") or 0) > 0:
+                prices[s] = (float(q["bidPrice"]) + float(q["askPrice"])) / 2
+        return prices
+
+    def snapshot(self, also=()) -> Snapshot:
+        """Balances, and live prices of the crypto, the config stocks and `also` (e.g. pool stocks held)."""
+        stocks = self.stocks + [s for s in also if s in self.extra and s not in self.stocks]
         prices = {s: self.c.spot_price(s) for s in self.crypto}
-        if self.c.has_keys:
-            for s in self.stocks:
-                q = self.c.equity_quote(s)
-                if q and float(q.get("bidPrice") or 0) > 0 and float(q.get("askPrice") or 0) > 0:
-                    prices[s] = (float(q["bidPrice"]) + float(q["askPrice"])) / 2
+        prices.update(self.quotes(stocks))
         spot = self.c.spot_balances() if self.c.has_keys else {}
         funding = self.c.funding_balances() if (self.c.has_keys and not self.testnet) else {}
         wallet = {s: spot.get(self.spot_rules[s]["base"], 0.0) for s in self.crypto}
-        for s in self.stocks:   # stocks appear as assets named EQ_<ticker> (Binance Stocks docs)
+        for s in stocks:        # stocks appear as assets named EQ_<ticker> (Binance Stocks docs)
             seen = [w[f"EQ_{s}"] for w in (funding, spot) if f"EQ_{s}" in w]
             wallet[s] = sum(seen) if seen else None
         return Snapshot(prices, spot.get(self.cash_asset, 0.0), funding.get(self.cash_asset, 0.0), wallet)
@@ -200,7 +226,7 @@ class OfflineBroker:
     def can_trade(self, symbol: str, side: str) -> bool:
         return True
 
-    def snapshot(self) -> Snapshot:
+    def snapshot(self, also=()) -> Snapshot:
         px = self.market.raw_closes.loc[self.day].dropna().to_dict()
         return Snapshot(px, float("inf"), 0.0, {s: q for s, q in self.ledger.items()})
 
@@ -227,14 +253,28 @@ def check_api_key(client: BinanceClient, need_trading: bool) -> list[str]:
     return problems
 
 
+def us_close_time(d) -> time:
+    """When the US market closes on day d: 4 pm New York, but 1 pm on the half days (the day
+    after Thanksgiving, and Dec 24 / Jul 3 when they fall Monday-Thursday)."""
+    half_day = ((d.month == 11 and d.weekday() == 4 and 23 <= d.day <= 29)
+                or (d.month == 12 and d.day == 24 and d.weekday() <= 3)
+                or (d.month == 7 and d.day == 3 and d.weekday() <= 3))
+    return time(13, 0) if half_day else time(16, 0)
+
+
 def ensure_us_market_open(market: Market, now_utc: datetime) -> None:
-    """Stock MARKET orders only run in regular hours (9:30-16:00 New York). Today counts as a
-    trading day when Yahoo already shows a row for it (it doesn't on weekends and holidays)."""
+    """Stock MARKET orders only run in regular hours (9:30-16:00 New York, 13:00 on half days).
+    Today counts as a trading day when Yahoo already shows a row for it (it doesn't on weekends
+    and holidays)."""
     ny = now_utc.astimezone(NEW_YORK)
     today = pd.Timestamp(ny.date())
+    close = us_close_time(ny.date())
+    safe_end = min(US_SAFE_END, (datetime.combine(ny.date(), close) - timedelta(minutes=5)).time())
     hint = ("Run it between 9:35 am and 3:55 pm New York time: 17:35-23:55 Kuwait in winter, "
             "16:35-22:55 in summer, Monday to Friday.")
-    if ny.weekday() >= 5 or not (US_SAFE_START <= ny.time() <= US_SAFE_END):
+    if close < time(16, 0):
+        hint += " Today is a half day: the market closes at 1 pm New York (21:00 Kuwait in winter)."
+    if ny.weekday() >= 5 or not (US_SAFE_START <= ny.time() <= safe_end):
         raise StopLive(f"The US stock market isn't open now ({ny:%a %H:%M} New York). {hint}")
     if today not in market.raw_opens.index:
         raise StopLive(f"No US session today ({today.date()}, probably a holiday). {hint}")
@@ -279,20 +319,49 @@ def apply_fill(state: dict, f: Fill) -> None:
         state["cash"] += f.value
 
 
+def only(market: Market, cols: list[str]) -> Market:
+    """The same market with just these symbols."""
+    return Market(**{f.name: getattr(market, f.name)[cols] for f in fields(Market)})
+
+
+def add_pool(cfg: dict, market: Market, day) -> tuple[Market, Pool]:
+    """The market plus the daily strategy's stock pool (data/universe/pool.json). The pool's prices
+    are brought up to `day` first: a few minutes once a day, later runs that day reuse them."""
+    from universe import POOL_JSON, load_history, may_buy, update_history
+    if not POOL_JSON.exists():
+        raise StopLive("No stock pool for the daily strategy yet. Make it once with:  python universe.py --rank"
+                       "   then   python universe.py --download 400 --cheap 100")
+    pool = [s for s in json.loads(POOL_JSON.read_text(encoding="utf-8")) if s not in market.closes.columns]
+    update_history(pool, day, log=log.info)
+    frames = load_history(pool)
+    cal = market.closes.index
+    parts = {s: _split_columns(f) for s, f in frames.items()}
+    tables = {}
+    for f in fields(Market):
+        extra = pd.DataFrame({s: p[f.name] for s, p in parts.items()}).reindex(cal)
+        tables[f.name] = pd.concat([getattr(market, f.name), extra], axis=1)
+    eligible = pd.concat([market.closes.notna(), may_buy(frames, cal)], axis=1)
+    return Market(**tables), Pool(list(frames), eligible)
+
+
 def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict | None, execute: bool,
-              confirm=None, save=None, check_hours: bool = True) -> dict:
+              confirm=None, save=None, check_hours: bool = True, pool: Pool | None = None) -> dict:
     """One live decision. execute=False only plans. confirm(plan_text) must return True before any
-    real order. save(state) is called after every fill. Raises StopLive when a safety check fails."""
+    real order. save(state) is called after every fill. Raises StopLive when a safety check fails.
+    pool: the daily strategy's extra stocks (live.strategy: daily); their prices must be in `market`."""
     crypto, stocks = list(cfg["crypto"]), list(cfg["stocks"])
-    universe = stocks + crypto
     lc, sc = cfg["live"], cfg["strategy"]
+    daily = lc.get("strategy") == "daily"
+    core = stocks + crypto
+    universe = core + ([s for s in pool.symbols if s not in core] if (daily and pool is not None) else [])
+    every = 1 if daily else sc["rebalance_every"]
     cap = float(lc["capital_cap"])
     lim = RiskLimits(**cfg["risk"])
     if not 0 < cap <= lim.max_order_value * lim.max_orders_per_day:
         raise StopLive(f"live.capital_cap must be a positive dollar amount (it is {cap}).")
     save = save or (lambda s: None)
 
-    day = latest_finished_day(market, now_utc, bool(crypto))
+    day = latest_finished_day(only(market, core), now_utc, bool(crypto))   # the pool can't hold it back
     if day is None:
         raise StopLive("No finished trading day in the price data.")
     dstr = str(day.date())
@@ -321,10 +390,16 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
         if still_open:
             raise StopLive("A stock order from an earlier run is still open; trying again next run.")
 
-    snap = broker.snapshot()
-    prices = pd.Series({s: snap.prices.get(s, np.nan) for s in universe}, dtype=float)
-    prices = prices.fillna(market.raw_closes.loc[day, universe])        # no live quote: last close
+    held_now = [s for s, q in state["positions"].items() if q > 0]
+    snap = broker.snapshot(also=held_now)
+    px_symbols = list(dict.fromkeys(universe + held_now))
+    last_close = market.raw_closes.reindex(columns=px_symbols).loc[day]
+    prices = pd.Series({s: snap.prices.get(s, np.nan) for s in px_symbols}, dtype=float)
+    prices = prices.fillna(last_close)                                  # no live quote: last close
     positions = reconcile(state["positions"], snap.wallet_qty)
+    unknown = [s for s, q in positions.items() if q > 0 and not np.isfinite(prices.get(s, np.nan))]
+    if unknown:
+        raise StopLive(f"No price for {', '.join(unknown)}, which the bot holds. Nothing was sent.")
     holdings = {s: q * prices[s] for s, q in positions.items()}
     equity = state["cash"] + sum(holdings.values())
 
@@ -333,34 +408,55 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
         guard.load_state(state["guard"])
     n_events = len(guard.events)
     guard.update_equity(day, equity)
-    rebalance = rebalance_due(market, state.get("last_rebalance_day"), day, sc["rebalance_every"])
+    rebalance = rebalance_due(market, state.get("last_rebalance_day"), day, every)
+    reasons = {}
     if guard.killed:
         orders = guard.filter_orders(day, [Order(s, -q, prices[s]) for s, q in positions.items() if q > 0])
     elif rebalance:
         acct = Account(cash=state["cash"], positions=dict(positions))
-        strategy = make_strategy(cfg, llama=lc.get("strategy") == "llama")
-        llm_row = None
-        if lc.get("strategy") == "llama":
-            from llm import daily_llm_scores
-            llm_row = daily_llm_scores(pd.DatetimeIndex([day]), universe, cfg["llm"]["news_window_days"]).loc[day]
         i = market.closes.index.get_loc(day)
-        orders = decide_orders(acct, guard, strategy, set(crypto), day, market.closes[universe].iloc[: i + 1],
+        closes_hist = market.closes[universe].iloc[: i + 1]
+        llm_row = None
+        if daily:
+            strategy = make_daily_strategy(cfg, pool.eligible if pool is not None else None)
+        else:
+            strategy = make_strategy(cfg, llama=lc.get("strategy") == "llama")
+            if lc.get("strategy") == "llama":
+                from llm import daily_llm_scores
+                llm_row = daily_llm_scores(pd.DatetimeIndex([day]), universe, cfg["llm"]["news_window_days"]).loc[day]
+        orders = decide_orders(acct, guard, strategy, set(crypto), day, closes_hist,
                                prices, equity, sc["min_trade_pct"], llm_row)
+        if daily:
+            reasons = {o.symbol: strategy.reason(closes_hist, o.symbol, o.is_buy)
+                       for o in orders if o.symbol in closes_hist.columns}
     else:
         orders = []
     if not broker.has_stocks:                                         # testnet: crypto only
         orders = [o for o in orders if o.symbol in crypto]
+    need = [o.symbol for o in orders if o.symbol not in snap.prices]  # e.g. a pool stock bought today
+    if need and hasattr(broker, "quotes"):
+        snap.prices.update(broker.quotes(need))
 
     lines = [f"Decision day {dstr} (US close).  Bot equity ${equity:,.2f} = cash ${state['cash']:,.2f} + "
              f"holdings ${sum(holdings.values()):,.2f}   (cap ${cap:,.2f})"]
+    if daily:
+        n_stocks = len(universe) - len(crypto)
+        may = (pool.eligible.loc[day].reindex(universe).fillna(False).astype(bool).sum()
+               if pool is not None else len(universe))
+        lines.append(f"  Daily strategy: looked at {n_stocks} stocks and {len(crypto)} crypto; {int(may)} of them "
+                     f"may be bought ($1+ and $10 million+ traded a day).")
     lines += [f"  holds {s}: {q:.8g} = ${holdings[s]:,.2f}" for s, q in positions.items() if q > 0]
     lines += [f"  RISK GUARD: {m}" for _, m in guard.events[n_events:]]
     if not rebalance and not guard.killed:
         lines.append("  Not a rebalance day (weekly): no orders.")
     for o in orders:
-        lines.append(f"  {'BUY ' if o.is_buy else 'SELL'} {o.symbol:8s} ${o.value:>9,.2f}  (at about {o.ref_price:,.4f})")
+        lines.append(f"  {'BUY ' if o.is_buy else 'SELL'} {o.symbol:8s} ${o.value:>9,.2f}  "
+                     f"(at about {snap.prices.get(o.symbol, o.ref_price):,.4f})")
+        if o.symbol in reasons:
+            lines.append(f"             why: {reasons[o.symbol]}")
     if rebalance and not orders and not guard.killed:
-        lines.append("  Rebalance day, but nothing needs to change.")
+        lines.append("  No stock in an uptrend fell enough to buy, and nothing held has bounced yet: no orders."
+                     if daily else "  Rebalance day, but nothing needs to change.")
     text = "\n".join(lines)
     result = {"status": "plan", "day": dstr, "orders": orders, "fills": [], "text": text, "equity": equity}
     if not execute:
@@ -623,7 +719,9 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_testnet_round_trip(cfg, env)
 
         stocks, crypto, bench = cfg["stocks"], cfg["crypto"], cfg["benchmark"]
-        log.info(f"===== Live trader: {'LIVE' if args.live else 'DRY RUN (nothing is sent)'} =====")
+        daily = cfg["live"].get("strategy") == "daily"
+        log.info(f"===== Live trader: {'LIVE' if args.live else 'DRY RUN (nothing is sent)'}, "
+                 f"{cfg['live'].get('strategy')} strategy =====")
         client = make_client(env, False, LIVE_DIR)
         if args.live:                                    # every check that needs no prices comes first
             if args.scheduled and not is_armed(cfg):
@@ -635,19 +733,26 @@ def main(argv: list[str] | None = None) -> int:
                 raise StopLive("API key not safe to trade with: " + "; ".join(problems))
         market = load_market(stocks + ([bench] if bench not in stocks else []), crypto, cfg["start_date"], refresh=True)
         now = datetime.now(timezone.utc)
+        pool = None
+        if daily and cfg.get("daily", {}).get("wide_universe", True):
+            day = latest_finished_day(market, now, bool(crypto))
+            if day is not None:
+                market, pool = add_pool(cfg, market, day)
+        extra = pool.symbols if pool is not None else ()
         state = load_state(LIVE_DIR)
         if not args.live:
-            day = latest_finished_day(market, now, bool(crypto))
-            broker = BinanceBroker(client, cfg) if client.has_keys else OfflineBroker(market, day, (state or {}).get("positions", {}))
-            res = run_cycle(cfg, market, now, broker, state, execute=False)
+            day = latest_finished_day(only(market, stocks + crypto), now, bool(crypto))
+            broker = (BinanceBroker(client, cfg, extra_stocks=extra) if client.has_keys
+                      else OfflineBroker(market, day, (state or {}).get("positions", {})))
+            res = run_cycle(cfg, market, now, broker, state, execute=False, pool=pool)
             log.info(res["text"] + "\n(Dry run: nothing was sent. Real orders need --live.)")
             return 0
 
         cap = float(cfg["live"]["capital_cap"])
         confirm = None if args.scheduled else confirm_by_typing(f"REAL ORDERS UP TO ${cap:,.0f}")
         with RunLock(LIVE_DIR / ".lock"):
-            res = run_cycle(cfg, market, now, BinanceBroker(client, cfg), state, execute=True,
-                            confirm=confirm, save=lambda s: save_state(LIVE_DIR, s))
+            res = run_cycle(cfg, market, now, BinanceBroker(client, cfg, extra_stocks=extra), state, execute=True,
+                            confirm=confirm, save=lambda s: save_state(LIVE_DIR, s), pool=pool)
             append_trades(LIVE_DIR, res["day"], res["fills"])
         log.info(res["text"])
         if res["status"] == "traded":

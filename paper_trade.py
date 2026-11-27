@@ -48,7 +48,7 @@ import yaml
 from data import Market, load_market
 from engine import Account, Costs, step_day
 from risk import RiskGuard, RiskLimits
-from strategy import TrendMomentumStrategy
+from strategy import DipBuyStrategy, TrendMomentumStrategy
 
 ROOT = Path(__file__).resolve().parent
 PAPER_DIR = ROOT / "paper"
@@ -251,6 +251,12 @@ def make_strategy(cfg: dict, llama: bool) -> TrendMomentumStrategy:
     sc = cfg["strategy"]
     weight = cfg["llm"]["weight"] if llama else sc["llm_weight"]
     return TrendMomentumStrategy(sc["fast_ma"], sc["slow_ma"], sc["momentum_lookback"], sc["vol_lookback"], weight)
+
+
+def make_daily_strategy(cfg: dict, eligible: pd.DataFrame | None = None) -> DipBuyStrategy:
+    d = cfg["daily"]
+    return DipBuyStrategy(d["trend_ma"], d["exit_ma"], d["rsi_days"], d["rsi_buy"], d["slots"], d["invested"],
+                          eligible)
 
 
 def no_llama_scores(days: list, symbols: list[str]) -> None:

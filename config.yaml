@@ -47,6 +47,17 @@ risk:
   max_order_value: 10000
   min_order_value: 5
 
+# ---------- Daily strategy: buy the dip in an uptrend, sell the bounce ----------
+# Textbook settings (Larry Connors' 2-day RSI rule, 2008). Never tune them on 2022+ results.
+daily:
+  trend_ma: 200               # only buy above the 200-day average (a long-term uptrend)
+  rsi_days: 2
+  rsi_buy: 10                 # buy when the 2-day RSI (relative strength index) is under 10: it just fell hard
+  exit_ma: 5                  # sell once the close is back above the 5-day average: it bounced
+  slots: 5                    # at most 5 positions at once
+  invested: 0.90              # 90% of the money split between the slots: 18% each
+  wide_universe: true         # also the ~500 most traded Binance stocks in data/universe/pool.json
+
 # ---------- Llama news analyst (runs locally through Ollama) ----------
 llm:
   model: "llama3.1:8b"
@@ -58,10 +69,11 @@ llm:
 live:
   capital_cap: 50             # USD. The most of your money the bot will ever have invested
   cash_asset: USDT            # stablecoin that pays for crypto (BTCUSDT, ETHUSDT) and stocks
-  strategy: baseline          # baseline or llama (switch only if paper trading shows llama is better)
+  strategy: daily             # daily (dip buying, decides every trading day), baseline (weekly trend) or llama
 
 # ---------- Paper trading (fake money, real prices) ----------
 paper:
   start_cash: 1000
   run_llama_account: true     # run a second fake account that also uses Llama
+  run_daily_account: true     # and a third one with the daily strategy (see daily: above)
   dividend_withholding_pct: 30   # US tax kept from dividends of non-US investors without a tax treaty (check your Binance statements)

@@ -92,7 +92,7 @@ def summarize(name: str, res, bench: pd.Series, start: pd.Timestamp, end: pd.Tim
 
 def wide_market(cfg: dict) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[str]]:
     """Opens, closes and the may-buy table for the wider universe (pool from universe.py) + crypto."""
-    from universe import UNIVERSE_DIR, load_history
+    from universe import UNIVERSE_DIR, load_history, may_buy
     pool = json.loads((UNIVERSE_DIR / "pool.json").read_text(encoding="utf-8"))
     frames = load_history(pool)
     crypto = load_market([], cfg["crypto"], cfg["start_date"])
@@ -101,9 +101,7 @@ def wide_market(cfg: dict) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, li
     parts = {s: _split_columns(f) for s, f in frames.items()}
     opens = pd.DataFrame({s: p["opens"] for s, p in parts.items()}).reindex(cal)
     closes = pd.DataFrame({s: p["closes"] for s, p in parts.items()}).reindex(cal)
-    raw = pd.DataFrame({s: p["raw_closes"] for s, p in parts.items()}).reindex(cal)
-    dollar_vol = pd.DataFrame({s: f["Close"] * f["Volume"] for s, f in frames.items()}).reindex(cal)
-    eligible = (raw >= MIN_PRICE) & (dollar_vol.rolling(60, min_periods=40).median() >= MIN_DOLLAR_VOLUME)
+    eligible = may_buy(frames, cal)     # $1+ and $10 million+ a day (MIN_PRICE, MIN_DOLLAR_VOLUME)
     for c in cfg["crypto"]:
         opens[c] = crypto.opens[c].reindex(cal)
         closes[c] = crypto.closes[c].reindex(cal)

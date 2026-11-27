@@ -63,7 +63,7 @@ class FakeBroker:
     def can_trade(self, s, side):
         return True
 
-    def snapshot(self):
+    def snapshot(self, also=()):
         return lt.Snapshot(dict(self.prices), self.spot_cash, self.funding_cash,
                            {s: self.wallet.get(s, 0.0) for s in self.prices})
 
@@ -388,7 +388,7 @@ class StepBroker:
         self.sent.append(("BUY", s, round(usd, 2)))
         return lt.Fill(s, "BUY", usd / 1700, usd, 0.0, "FILLED", "y", 1700)
 
-    def snapshot(self):
+    def snapshot(self, also=()):
         return lt.Snapshot({"BTCUSDT": 60600.0, "ETHUSDT": 1700.0}, 1000.0, 0.0, {})
 
 

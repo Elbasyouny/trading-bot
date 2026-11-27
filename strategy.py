@@ -144,3 +144,17 @@ class DipBuyStrategy:
             size = min(self.invested / self.slots, room / len(chosen))
             weights[chosen] = size
         return weights
+
+    def reason(self, closes_hist: pd.DataFrame, symbol: str, buying: bool) -> str:
+        """Why it buys or sells `symbol` on the last day of closes_hist, in words."""
+        recent = closes_hist[symbol].iloc[-self.warmup():]
+        last = recent.iloc[-1]
+        if buying:
+            strength = float(rsi(recent.iloc[-60:].to_frame(), self.rsi_days).iloc[0])
+            trend = recent.iloc[-self.trend_ma:].mean()
+            return (f"2-day RSI {strength:.1f} (under {self.rsi_buy:g}: a sharp dip); "
+                    f"{last / trend - 1:+.0%} vs its {self.trend_ma}-day average (uptrend)")
+        avg = recent.iloc[-self.exit_ma:].mean()
+        if last > avg:
+            return f"closed {last / avg - 1:+.1%} above its {self.exit_ma}-day average: it bounced, take the profit"
+        return "the risk guard sells it (a limit was crossed)"

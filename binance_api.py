@@ -196,10 +196,18 @@ class BinanceClient:
     # ------------------------------------------------------------------ stocks (US equities)
 
     def equity_rules(self, symbols: list[str]) -> dict[str, dict]:
-        out = {}
-        for sym in symbols:
-            info = self.request("GET", "/sapi/v1/equity/market/exchangeInfo", {"symbol": sym}, api_key=True)
+        """Per stock: quantity step, minimum order, whether it trades now and in fractions.
+        Many stocks: one call for Binance's whole list (~8,000) instead of one call each."""
+        out, want = {}, set(symbols)
+        if len(symbols) > 20:
+            infos = [self.request("GET", "/sapi/v1/equity/market/exchangeInfo", {}, api_key=True)]
+        else:
+            infos = [self.request("GET", "/sapi/v1/equity/market/exchangeInfo", {"symbol": sym}, api_key=True)
+                     for sym in symbols]
+        for info in infos:
             for s in (info or {}).get("symbols", []):
+                if s.get("symbol") not in want:
+                    continue
                 out[s["symbol"]] = {"step": s.get("stepSize", "0.000000001"), "min_qty": float(s.get("minQty", 0)),
                                     "min_notional": float(s.get("minNotional", 1)),
                                     "tradability": s.get("tradability", "NONE"),

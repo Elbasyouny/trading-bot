@@ -34,6 +34,7 @@ BATCH = 100
 PAGE = 250
 MIN_PRICE = 1.0
 MIN_SHARES_A_DAY = 300_000
+BUY_MIN_DOLLAR_VOLUME = 10e6    # the daily bot only buys stocks trading $10 million+ a day (60-day median)
 
 
 def yahoo_symbol(sym: str) -> str:
@@ -127,8 +128,9 @@ def _download(symbols: list[str], threads: int = 4, **kw) -> dict[str, pd.DataFr
     return out
 
 
-def download_history(symbols: list[str], start: str = "2014-01-01", log=print) -> list[str]:
-    """Download (and retry once) daily history; returns the symbols that are still missing."""
+def download_history(symbols: list[str], start: str = "2014-01-01", log=print, end: str | None = None) -> list[str]:
+    """Download (and retry) daily history; returns the symbols that are still missing.
+    end (not included): leave out a session that hasn't finished yet."""
     UNIVERSE_DIR.mkdir(parents=True, exist_ok=True)
     missing = list(symbols)
     for attempt, threads in enumerate((4, 2, 1, 1), start=1):   # gentler on each retry
@@ -137,7 +139,7 @@ def download_history(symbols: list[str], start: str = "2014-01-01", log=print) -
         todo, missing = missing, []
         for i in range(0, len(todo), BATCH):
             part = todo[i:i + BATCH]
-            got = _download(part, threads=threads, start=start)
+            got = _download(part, threads=threads, start=start, **({"end": end} if end else {}))
             for sym, d in got.items():
                 d.to_csv(UNIVERSE_DIR / f"{sym}.csv")
             missing += [s for s in part if s not in got]
@@ -154,6 +156,77 @@ def load_history(symbols: list[str]) -> dict[str, pd.DataFrame]:
         if p.exists():
             out[sym] = pd.read_csv(p, index_col=0, parse_dates=True)
     return out
+
+
+def merge_new_days(old: pd.DataFrame | None, new: pd.DataFrame) -> pd.DataFrame | None:
+    """The saved history with the newly downloaded days added, or None when the whole history has
+    to be downloaded again: after a split or a dividend Yahoo changes its adjusted prices for ALL
+    the old days too, so old and new would no longer fit together."""
+    if old is None or old.empty or new.empty:
+        return None
+    after = new[new.index > old.index[-1]]
+    if (after["Stock Splits"].fillna(0) != 0).any() or (after["Dividends"].fillna(0) != 0).any():
+        return None
+    both = old.index.intersection(new.index)
+    if len(both) == 0:
+        return None
+    cols = ["Close", "Adj Close"]
+    gap = ((old.loc[both, cols] - new.loc[both, cols]).abs() / new.loc[both, cols]).max().max()
+    if not gap <= 0.005:                        # also catches NaN: unsure, so download it all again
+        return None
+    return pd.concat([old[old.index < new.index[0]], new])
+
+
+def update_history(symbols: list[str], day, log=print) -> list[str]:
+    """Bring each stock's saved prices up to `day` (the latest FINISHED US session). Only stocks
+    whose file doesn't end on that day are downloaded: the last month, added to the file. A stock
+    with a new split or dividend gets its whole history again. Nothing after `day` is saved (a
+    session still running would give a half-finished day).
+    Returns the stocks still without `day` (halted, delisted, or Yahoo failing): they can't be bought."""
+    day = pd.Timestamp(day).normalize()
+    old = load_history(symbols)
+    stale = [s for s in symbols if s not in old or old[s].index[-1] != day]
+    if not stale:
+        return []
+    log(f"Updating prices of {len(stale)} stocks up to {day.date()} (a few minutes) ...")
+    start, end = str((day - pd.Timedelta(days=30)).date()), str((day + pd.Timedelta(days=1)).date())
+    todo, again = list(stale), []
+    for attempt, threads in enumerate((4, 2, 1), start=1):     # gentler on each retry
+        if attempt > 1:
+            time.sleep(20)
+        failed = []
+        for i in range(0, len(todo), BATCH):
+            part = todo[i:i + BATCH]
+            got = _download(part, threads=threads, start=start, end=end)
+            for sym in part:
+                if sym not in got:
+                    failed.append(sym)
+                    continue
+                merged = merge_new_days(old.get(sym), got[sym])
+                if merged is None:
+                    again.append(sym)
+                else:
+                    merged.to_csv(UNIVERSE_DIR / f"{sym}.csv")
+        todo = failed
+        if not todo:
+            break
+    if again:
+        log(f"  {len(again)} stock(s) had a split or dividend: downloading their whole history again")
+        download_history(again, log=log, end=end)
+    fresh = load_history(stale)
+    missing = [s for s in stale if s not in fresh or fresh[s].index[-1] != day]
+    log(f"  prices up to date" + (f"; {len(missing)} without {day.date()} (they won't be bought): "
+                                  f"{', '.join(missing[:20])}" if missing else ""))
+    return missing
+
+
+def may_buy(frames: dict[str, pd.DataFrame], calendar: pd.DatetimeIndex) -> pd.DataFrame:
+    """Which stocks the daily bot may BUY on each day (dates x symbols, True/False): price at least
+    $1 and a 60-day median of $10 million+ traded a day. Penny stocks and thinly traded ones have
+    big spreads and are easy to push around. Selling is always allowed."""
+    raw = pd.DataFrame({s: f["Close"] for s, f in frames.items()}).reindex(calendar)
+    dollar_vol = pd.DataFrame({s: f["Close"] * f["Volume"] for s, f in frames.items()}).reindex(calendar)
+    return (raw >= MIN_PRICE) & (dollar_vol.rolling(60, min_periods=40).median() >= BUY_MIN_DOLLAR_VOLUME)
 
 
 def main() -> int:
