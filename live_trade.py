@@ -84,8 +84,10 @@ class StopLive(Exception):
 class Snapshot:
     prices: dict          # symbol -> live price in USD
     spot_cash: float      # free cash (live.cash_asset) in the Spot wallet: pays for crypto, can pay for stocks
-    funding_cash: float   # free cash in the Funding wallet: stock sells settle here, can pay for stocks
+    funding_cash: float   # free stock cash (live.stock_cash_asset) in the Funding wallet: stock sells settle here
     wallet_qty: dict      # symbol -> quantity your wallets hold (None = the bot can't see it)
+    stock_spot_cash: float | None = None   # stock cash in the Spot wallet when stocks pay in another coin
+                                           # than crypto (USDC vs USDT); None = the same coin as spot_cash
 
 
 @dataclass
@@ -115,7 +117,8 @@ class BinanceBroker:
 
     def __init__(self, client: BinanceClient, cfg: dict, testnet: bool = False, extra_stocks=()):
         self.c, self.testnet = client, testnet
-        self.cash_asset = cfg["live"]["cash_asset"]
+        self.cash_asset = cfg["live"]["cash_asset"]                              # pays for crypto
+        self.stock_cash = cfg["live"].get("stock_cash_asset") or self.cash_asset  # pays for stocks
         self.crypto = list(cfg["crypto"])
         self.stocks = [] if testnet else list(cfg["stocks"])
         self.extra = [] if testnet else [s for s in extra_stocks if s not in self.stocks]   # the daily pool
@@ -171,7 +174,8 @@ class BinanceBroker:
         for s in stocks:        # stocks appear as assets named EQ_<ticker> (Binance Stocks docs)
             seen = [w[f"EQ_{s}"] for w in (funding, spot) if f"EQ_{s}" in w]
             wallet[s] = sum(seen) if seen else None
-        return Snapshot(prices, spot.get(self.cash_asset, 0.0), funding.get(self.cash_asset, 0.0), wallet)
+        stock_spot = None if self.stock_cash == self.cash_asset else spot.get(self.stock_cash, 0.0)
+        return Snapshot(prices, spot.get(self.cash_asset, 0.0), funding.get(self.stock_cash, 0.0), wallet, stock_spot)
 
     def buy(self, symbol: str, usd: float, snap: Snapshot) -> Fill:
         amount = fmt_decimal(floor_to_step(usd, "0.01"))
@@ -179,7 +183,7 @@ class BinanceBroker:
         if symbol in self.crypto:
             return self._spot_fill(symbol, "BUY", self.c.spot_market_order(symbol, "BUY", quote_qty=amount, client_id=cid))
         wallet = "CARD" if snap.funding_cash >= usd else "MAIN"
-        return self._equity_fill(symbol, "BUY", self.c.equity_market_buy(symbol, amount, self.cash_asset, wallet, cid))
+        return self._equity_fill(symbol, "BUY", self.c.equity_market_buy(symbol, amount, self.stock_cash, wallet, cid))
 
     def sell(self, symbol: str, qty: float) -> Fill:
         rules = self.spot_rules.get(symbol) or self.eq_rules.get(symbol) or {"step": "0.000000001"}
@@ -187,7 +191,7 @@ class BinanceBroker:
         cid = new_client_id()
         if symbol in self.crypto:
             return self._spot_fill(symbol, "SELL", self.c.spot_market_order(symbol, "SELL", quantity=q, client_id=cid))
-        return self._equity_fill(symbol, "SELL", self.c.equity_market_sell(symbol, q, self.cash_asset, cid))
+        return self._equity_fill(symbol, "SELL", self.c.equity_market_sell(symbol, q, self.stock_cash, cid))
 
     def check_order(self, order: dict) -> Fill:
         return self._equity_fill(order["symbol"], order["side"], {"status": "S", "orderId": order["order_id"]})
@@ -649,17 +653,22 @@ def execute_orders(orders: list[Order], broker, snap: Snapshot, state: dict, cap
     if buys and sells:          # proceeds may not be spendable at once: read the real balances again
         fresh = broker.snapshot()
         snap.spot_cash, snap.funding_cash = fresh.spot_cash, fresh.funding_cash
+        snap.stock_spot_cash = fresh.stock_spot_cash
+    own_stock_coin = snap.stock_spot_cash is not None     # stocks pay in another coin than crypto (USDC vs USDT)
     for o in buys:
         if not allowed(o):
             continue
         held = sum(q * snap.prices.get(s, 0.0) for s, q in state["positions"].items() if q > 0)
-        wallet_cash = snap.spot_cash if o.symbol in crypto else max(snap.spot_cash, snap.funding_cash)
+        stock_spot = snap.stock_spot_cash if own_stock_coin else snap.spot_cash
+        wallet_cash = snap.spot_cash if o.symbol in crypto else max(stock_spot, snap.funding_cash)
         usd = min(o.value, lim.max_order_value, cap - held, state["cash"], wallet_cash)
         if usd < o.value - 0.01:
             log.info(f"    {o.symbol}: buy cut from ${o.value:,.2f} to ${max(usd, 0):,.2f} (cap, cash or wallet).")
         if usd < broker.min_notional(o.symbol) * MIN_MARGIN:
+            coin = getattr(broker, "cash_asset" if o.symbol in crypto else "stock_cash", "cash")
             log.warning(f"    Skipped buying {o.symbol}: ${max(usd, 0):.2f} is too close to or under Binance's "
-                        f"${broker.min_notional(o.symbol):.2f} minimum order.")
+                        f"${broker.min_notional(o.symbol):.2f} minimum order (your wallet has {wallet_cash:,.2f} "
+                        f"{coin} for it).")
             continue
         from_funding = o.symbol not in crypto and snap.funding_cash >= usd
         f = send(lambda: broker.buy(o.symbol, usd, snap), o)
@@ -667,6 +676,8 @@ def execute_orders(orders: list[Order], broker, snap: Snapshot, state: dict, cap
             continue
         if from_funding:
             snap.funding_cash -= f.value
+        elif o.symbol not in crypto and own_stock_coin:
+            snap.stock_spot_cash -= f.value
         else:
             snap.spot_cash -= f.value
         record(f)
@@ -748,8 +759,10 @@ def cmd_check(cfg: dict, env: dict) -> int:
     stocks_seen = sorted(a for a in {**spot, **funding} if a.startswith("EQ_"))
     print("Stock holdings visible: " + (", ".join(stocks_seen) or "none"))
     cash = cfg["live"]["cash_asset"]
-    print(f"\nCash the bot could use ({cash}): spot {spot.get(cash, 0):g} + funding {funding.get(cash, 0):g}; "
-          f"the bot is capped at ${float(cfg['live']['capital_cap']):,.2f}.")
+    stock_cash = cfg["live"].get("stock_cash_asset") or cash
+    print(f"\nCash for crypto ({cash}): spot {spot.get(cash, 0):g}.   Cash for stocks ({stock_cash}): "
+          f"spot {spot.get(stock_cash, 0):g} + funding {funding.get(stock_cash, 0):g}.   "
+          f"The bot is capped at ${float(cfg['live']['capital_cap']):,.2f}.")
     return 0 if not problems else 2
 
 

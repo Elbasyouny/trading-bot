@@ -14,6 +14,7 @@ import live_trade as lt
 import universe
 from binance_api import BinanceClient
 from data import Market
+from risk import Order, RiskLimits
 
 LAST = pd.Timestamp("2026-11-25")                                  # Wednesday; Thursday 26th is Thanksgiving
 CAL = pd.bdate_range(end=LAST, periods=260).append(pd.DatetimeIndex([pd.Timestamp("2026-11-27")]))
@@ -192,6 +193,56 @@ def test_stocks_that_cannot_be_owned_in_fractions_are_never_bought():
     assert not broker.can_trade("S0", "BUY") and broker.can_trade("S0", "SELL")
     assert broker.can_trade("S2", "BUY")
     assert not broker.can_trade("S29", "BUY")         # not in the pool: not the bot's to trade
+
+
+class WalletClient(ListClient):
+    """Wallet balances and stock orders like Binance; remembers the stock orders sent."""
+
+    def __init__(self, spot, funding=None):
+        super().__init__()
+        self.spot, self.funding, self.orders = spot, funding or {}, []
+
+    def spot_balances(self):
+        return dict(self.spot)
+
+    def funding_balances(self):
+        return dict(self.funding)
+
+    def equity_quote(self, s):
+        return {"bidPrice": "9.99", "askPrice": "10.01"}
+
+    def equity_market_buy(self, symbol, notional, quote_asset, wallet, cid):
+        self.orders.append((symbol, notional, quote_asset, wallet))
+        return {"status": "S", "orderId": "1"}
+
+    def equity_wait(self, order_id):
+        return {"status": "FILLED", "filledQty": "0.9", "avgFilledPrice": "10", "fee": "0"}
+
+
+def usdc_config():
+    cfg = config()
+    cfg.update(stocks=["S1"], crypto=[])
+    cfg["live"].update(cash_asset="USDT", stock_cash_asset="USDC")
+    return cfg
+
+
+def test_stocks_are_paid_in_usdc_while_crypto_stays_on_usdt():
+    # Binance refused quoteAsset=USDT for stocks (error 486201) on the first real order, 2026-11-27.
+    c = WalletClient({"USDT": 50.0, "USDC": 20.0})
+    broker = lt.BinanceBroker(c, usdc_config())
+    snap = broker.snapshot()
+    assert (snap.spot_cash, snap.stock_spot_cash, snap.funding_cash) == (50.0, 20.0, 0.0)
+    broker.buy("S1", 9.0, snap)
+    assert c.orders == [("S1", "9", "USDC", "MAIN")]          # USDC from the Spot wallet
+
+
+def test_with_usdt_but_no_usdc_no_stock_order_is_sent():
+    c = WalletClient({"USDT": 50.0})
+    broker = lt.BinanceBroker(c, usdc_config())
+    state = lt.new_state(50.0, "2026-11-20")
+    fills = lt.execute_orders([Order("S1", 0.9, 10.0)], broker, broker.snapshot(), state, 50.0,
+                              RiskLimits(**usdc_config()["risk"]), set(), save=lambda s: None)
+    assert fills == [] and c.orders == []
 
 
 # ----------------------------------------------------------------------------- the pool's price files

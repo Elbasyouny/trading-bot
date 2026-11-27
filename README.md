@@ -179,7 +179,8 @@ initiative, and nobody turns live mode on for you.
    - **Crypto:** Binance spot. Buys are for a USDT amount, sells for a coin quantity.
    - **Stocks:** the Binance Stocks API (`/sapi/v1/equity/order/place`). Buys are for a dollar
      amount (fractional shares), sells for a share quantity. `tokenize=false`, so you hold plain
-     shares, not tokens.
+     shares, not tokens. Stocks are paid in **USDC** (`live.stock_cash_asset`): Binance refused
+     USDT with error 486201 on the first real order. Sells settle as USDC in the Funding wallet.
    - Stock market orders only work in regular hours (9:30-16:00 New York), so run it at
      **17:35-23:55 Kuwait in winter, 16:35-22:55 in summer**, Monday to Friday. On half days
      (the day after Thanksgiving, and Dec 24 / Jul 3 on Monday-Thursday) the market closes at
@@ -206,7 +207,8 @@ initiative, and nobody turns live mode on for you.
 **Steps to go live (in this order):**
 
 1. **Binance app:** enable Binance Stocks, sign the US stock trading disclaimer (orders are
-   rejected until you do), and put the money in **USDT in your Spot wallet** (for $50, $50 of USDT).
+   rejected until you do), and put the money in your **Spot wallet**: **USDC for stocks** and
+   **USDT for crypto** (for $50, for example $40 of USDC and $10 of USDT).
 2. **Read-only key:** binance.com > Profile > API Management > Create API (System generated).
    Tick **only "Enable Reading"**, and set "Restrict access to trusted IPs only" to your home IP.
    Copy `.env.example` to `.env` and paste the key and secret there (never anywhere else).
