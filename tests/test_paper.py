@@ -26,6 +26,7 @@ def config() -> dict:
     cfg = yaml.safe_load((pt.ROOT / "config.yaml").read_text(encoding="utf-8"))
     cfg.update(stocks=list(STOCKS), crypto=list(CRYPTO), benchmark="AAA")
     cfg["paper"]["run_llama_account"] = True
+    cfg["paper"]["run_daily_account"] = False      # tested in test_paper_daily.py
     return cfg
 
 

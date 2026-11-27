@@ -58,7 +58,7 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `config.yaml` | Everything you can change: symbols, cash, costs, strategy settings, risk limits, Llama and paper settings |
 | `data.py` | Downloads daily prices: stocks from Yahoo Finance (yfinance), crypto from Binance's public klines (no keys needed) |
 | `strategy.py` | Decides what to hold: the weekly trend + momentum strategy (sized by inverse volatility), and the daily dip-buying strategy (`DipBuyStrategy`). Llama scores plug in here |
-| `universe.py` | The wider universe: Binance's list of ~6,300 fractional stocks, ranked by dollar volume, leveraged/inverse funds removed, prices in `data/universe/` |
+| `universe.py` | The wider universe: Binance's list of ~6,300 fractional stocks, ranked by dollar volume, leveraged/inverse funds removed, prices in `data/universe/`. Keeps the pool's prices up to date for the daily paper account and live trading |
 | `research_daily.py` | Research only: backtests the daily bot against the weekly one and buy & hold, on your 9 symbols and (`--wide`) the wider universe. Writes `results/daily/` |
 | `risk.py` | The risk guard: hard limits the strategy and the AI can never override, plus the kill switch |
 | `engine.py` | Processes one trading day: fill yesterday's orders at today's open, value at the close, decide tomorrow's orders. Shared by the backtest and the paper trader |
@@ -75,11 +75,17 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 
 ## Paper trading (fake money, real prices)
 
-Two fake accounts, each starting with `paper.start_cash` from `config.yaml`:
+Three fake accounts, each starting with `paper.start_cash` from `config.yaml`:
 
-- **baseline:** the strategy plus the risk guard.
+- **baseline:** the weekly trend strategy plus the risk guard.
 - **llama:** the same, plus Llama news scores weighted by `llm.weight` (see "Llama news
   analyst" below).
+- **daily:** the daily dip-buying strategy (`daily:` in `config.yaml`, see "A daily bot" below)
+  on the config symbols plus the ~500-stock pool, deciding every trading day. Each run first
+  brings the pool's prices up to date (a few minutes). One pool stock with a missing or odd
+  price can't stop this account: only the config symbols and what the account owns are checked.
+  If the pool can't be loaded, the other accounts still run and this one catches up next time.
+  Switch it off with `paper.run_daily_account: false`.
 
 Each run (`paper_trade.bat`, or the daily scheduled task):
 
@@ -149,15 +155,24 @@ initiative, and nobody turns live mode on for you.
 2. Reads your balances and live prices from Binance. The bot manages only its **own** money: a
    ledger that starts at `live.capital_cap` (now $50) plus the coins and shares it bought itself.
    Anything else in your account is not the bot's and is never sold.
-3. The same strategy, engine and risk guard as the backtest and paper accounts decide
-   (`live.strategy: baseline`; switch to `llama` only if paper trading shows it's better).
+3. The same strategy, engine and risk guard as the backtest and paper accounts decide.
+   `live.strategy` picks the strategy:
+   - `daily` (now): decides **every trading day** with the dip-buying strategy over your 9
+     symbols plus the ~500-stock pool. It first brings the pool's prices up to the decision day
+     (a few minutes, once a day; a later run that day reuses them). It asks Binance for live prices
+     only of the stocks it holds or is about to trade, and the plan says **why** for each order
+     ("2-day RSI 0.3: a sharp dip" or "closed above its 5-day average: it bounced"). With $50 that's
+     up to 5 positions of about $9, just over Binance's $5 minimum order.
+   - `baseline` (weekly trend) or `llama` (the same plus Llama news).
 4. Sells first, then buys, all plain MARKET orders:
    - **Crypto:** Binance spot. Buys are for a USDT amount, sells for a coin quantity.
    - **Stocks:** the Binance Stocks API (`/sapi/v1/equity/order/place`). Buys are for a dollar
      amount (fractional shares), sells for a share quantity. `tokenize=false`, so you hold plain
      shares, not tokens.
    - Stock market orders only work in regular hours (9:30-16:00 New York), so run it at
-     **17:35-23:55 Kuwait in winter, 16:35-22:55 in summer**, Monday to Friday.
+     **17:35-23:55 Kuwait in winter, 16:35-22:55 in summer**, Monday to Friday. On half days
+     (the day after Thanksgiving, and Dec 24 / Jul 3 on Monday-Thursday) the market closes at
+     1 pm New York (21:00 Kuwait in winter) and the bot refuses after 12:55 pm.
 
 **Safety, checked in code before anything is sent:**
 
@@ -228,7 +243,7 @@ first runs.
   knowing they were the big winners of the last ten years. Any backtest on them
   looks better than the bot would have done if you had picked symbols in 2015.
 
-## Research: a daily bot (`research_daily.py`, nothing here trades)
+## A daily bot (research: `research_daily.py`; trading: `live.strategy: daily` and the daily paper account)
 
 `DipBuyStrategy` decides every trading day: buy a stock in a long-term uptrend (above its
 200-day average) right after a sharp 1-2 day drop (2-day RSI under 10), sell it once it closes
@@ -288,7 +303,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 125 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
+`python -m pytest` runs 141 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 import numpy as np
@@ -120,6 +120,11 @@ class Market:
     raw_closes: pd.DataFrame
     dividends: pd.DataFrame   # cash per share on each ex-dividend date, 0 on other days
     splits: pd.DataFrame      # split ratio on each split date, 0 on other days
+
+
+def only(market: Market, cols: list[str]) -> Market:
+    """The same market with just these symbols."""
+    return Market(**{f.name: getattr(market, f.name)[list(cols)] for f in fields(Market)})
 
 
 def _split_columns(df: pd.DataFrame) -> dict[str, pd.Series]:

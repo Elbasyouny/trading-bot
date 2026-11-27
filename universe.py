@@ -220,6 +220,29 @@ def update_history(symbols: list[str], day, log=print) -> list[str]:
     return missing
 
 
+def with_pool(market, day, log=print):
+    """`market` (a data.Market) plus the pool's stocks (pool.json), their prices first brought up to
+    `day`, on the market's calendar. Returns (the wider market, the pool symbols added, the may-buy
+    table for every symbol: the market's own ones may be bought whenever they have a price)."""
+    from dataclasses import fields
+
+    from data import Market, _split_columns
+    if not POOL_JSON.exists():
+        raise FileNotFoundError("No stock pool for the daily strategy yet. Make it once with:  python universe.py "
+                                "--rank   then   python universe.py --download 400 --cheap 100")
+    pool = [s for s in json.loads(POOL_JSON.read_text(encoding="utf-8")) if s not in market.closes.columns]
+    update_history(pool, day, log=log)
+    frames = load_history(pool)
+    cal = market.closes.index
+    parts = {s: _split_columns(f) for s, f in frames.items()}
+    tables = {}
+    for f in fields(Market):
+        extra = pd.DataFrame({s: p[f.name] for s, p in parts.items()}).reindex(cal)
+        tables[f.name] = pd.concat([getattr(market, f.name), extra], axis=1)
+    eligible = pd.concat([market.closes.notna(), may_buy(frames, cal)], axis=1)
+    return Market(**tables), list(frames), eligible
+
+
 def may_buy(frames: dict[str, pd.DataFrame], calendar: pd.DatetimeIndex) -> pd.DataFrame:
     """Which stocks the daily bot may BUY on each day (dates x symbols, True/False): price at least
     $1 and a 60-day median of $10 million+ traded a day. Penny stocks and thinly traded ones have

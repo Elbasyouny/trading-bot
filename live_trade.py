@@ -34,7 +34,7 @@ import json
 import logging
 import sys
 import uuid
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from logging.handlers import RotatingFileHandler
@@ -45,7 +45,7 @@ import pandas as pd
 import yaml
 
 from binance_api import MAINNET, SPOT_TESTNET, BinanceClient, BinanceError, floor_to_step, fmt_decimal, load_env
-from data import Market, _split_columns, load_market
+from data import Market, load_market, only
 from engine import Account, decide_orders
 from paper_trade import (NEW_YORK, AlreadyRunning, RunLock, _write_atomic, latest_finished_day, make_daily_strategy,
                          make_strategy)
@@ -319,29 +319,15 @@ def apply_fill(state: dict, f: Fill) -> None:
         state["cash"] += f.value
 
 
-def only(market: Market, cols: list[str]) -> Market:
-    """The same market with just these symbols."""
-    return Market(**{f.name: getattr(market, f.name)[cols] for f in fields(Market)})
-
-
 def add_pool(cfg: dict, market: Market, day) -> tuple[Market, Pool]:
     """The market plus the daily strategy's stock pool (data/universe/pool.json). The pool's prices
     are brought up to `day` first: a few minutes once a day, later runs that day reuse them."""
-    from universe import POOL_JSON, load_history, may_buy, update_history
-    if not POOL_JSON.exists():
-        raise StopLive("No stock pool for the daily strategy yet. Make it once with:  python universe.py --rank"
-                       "   then   python universe.py --download 400 --cheap 100")
-    pool = [s for s in json.loads(POOL_JSON.read_text(encoding="utf-8")) if s not in market.closes.columns]
-    update_history(pool, day, log=log.info)
-    frames = load_history(pool)
-    cal = market.closes.index
-    parts = {s: _split_columns(f) for s, f in frames.items()}
-    tables = {}
-    for f in fields(Market):
-        extra = pd.DataFrame({s: p[f.name] for s, p in parts.items()}).reindex(cal)
-        tables[f.name] = pd.concat([getattr(market, f.name), extra], axis=1)
-    eligible = pd.concat([market.closes.notna(), may_buy(frames, cal)], axis=1)
-    return Market(**tables), Pool(list(frames), eligible)
+    from universe import with_pool
+    try:
+        wide, symbols, eligible = with_pool(market, day, log=log.info)
+    except FileNotFoundError as e:
+        raise StopLive(str(e)) from e
+    return wide, Pool(symbols, eligible)
 
 
 def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict | None, execute: bool,

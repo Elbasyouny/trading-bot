@@ -7,6 +7,8 @@
 Accounts, each in paper/<name>/ (state.json, trades.csv, equity.csv):
   baseline   the strategy + the risk guard
   llama      the same, plus Llama news scores weighted by llm.weight in config.yaml
+  daily      the daily strategy (buy the dip in an uptrend, sell the bounce) on the config symbols
+             plus the ~500-stock pool (data/universe/pool.json), deciding every trading day
 
 Each run:
   1. Downloads fresh prices (stocks: Yahoo Finance, crypto: Binance). For the llama account it
@@ -45,7 +47,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from data import Market, load_market
+from data import Market, load_market, only
 from engine import Account, Costs, step_day
 from risk import RiskGuard, RiskLimits
 from strategy import DipBuyStrategy, TrendMomentumStrategy
@@ -244,7 +246,8 @@ class RunLock:
 # ----------------------------------------------------------------------------- one account
 
 def account_names(cfg: dict) -> list[str]:
-    return ["baseline"] + (["llama"] if cfg["paper"].get("run_llama_account") else [])
+    return (["baseline"] + (["llama"] if cfg["paper"].get("run_llama_account") else [])
+            + (["daily"] if cfg["paper"].get("run_daily_account") else []))
 
 
 def make_strategy(cfg: dict, llama: bool) -> TrendMomentumStrategy:
@@ -316,20 +319,26 @@ def _fmt_trade(t: dict) -> str:
 
 
 def process_account(name: str, cfg: dict, market: Market, now_utc: datetime, folder: Path,
-                    llama_scores=None) -> None:
+                    llama_scores=None, pool=None) -> None:
     """Bring one account up to date. Raises DataProblem (after saving the good days) if the data
-    for some day looks wrong."""
+    for some day looks wrong. pool (daily account only): (extra stock symbols in `market`, may-buy table)."""
     stocks, crypto, bench_sym = cfg["stocks"], cfg["crypto"], cfg["benchmark"]
-    universe = stocks + crypto
+    daily = name == "daily"
+    extra, eligible = pool if (daily and pool is not None) else ([], None)
+    universe = stocks + crypto + [s for s in extra if s not in stocks + crypto]
     pc, sc = cfg["paper"], cfg["strategy"]
+    every = 1 if daily else sc["rebalance_every"]
     folder.mkdir(parents=True, exist_ok=True)
-    strategy = make_strategy(cfg, llama=(name == "llama"))
+    strategy = make_daily_strategy(cfg, eligible) if daily else make_strategy(cfg, llama=(name == "llama"))
+    # Which days are finished, and bad-data checks, use the config symbols (and what the account
+    # holds): one of the ~500 pool stocks missing a price must not hold the account back.
+    days_market = only(market, [s for s in market.closes.columns if s not in extra])
     guard = RiskGuard(RiskLimits(**cfg["risk"]), crypto)
     costs = Costs(**cfg["costs"])
     state = load_state(folder)
 
     if state is None:
-        first = latest_finished_day(market, now_utc, bool(crypto))       # first run: latest day only
+        first = latest_finished_day(days_market, now_utc, bool(crypto))  # first run: latest day only
         if first is None:
             log.info(f"{name}: no finished trading day in the data yet.")
             return
@@ -343,13 +352,17 @@ def process_account(name: str, cfg: dict, market: Market, now_utc: datetime, fol
         started, keep_until = state["started"], acct.last_date
         for note in rebase_for_splits([acct, bench], state["basis_close"], market, acct.last_date):
             log.warning(f"{name}: {note}")
-        days = finished_days(market, acct.last_date, now_utc, bool(crypto))
+        days = finished_days(days_market, acct.last_date, now_utc, bool(crypto))
+
+    def relevant() -> list[str]:
+        own = [s for s, q in acct.positions.items() if q] + [o[0] for o in acct.pending]
+        return list(dict.fromkeys(list(days_market.closes.columns) + [s for s in own if s in market.closes.columns]))
 
     problem = None
     good = []
     for d in days:
         try:
-            check_prices(market, d, set(crypto))
+            check_prices(only(market, relevant()), d, set(crypto))
         except DataProblem as e:
             problem = e
             break
@@ -375,7 +388,7 @@ def process_account(name: str, cfg: dict, market: Market, now_utc: datetime, fol
         i = market.closes.index.get_loc(d)
         llm_row = scores.loc[d] if scores is not None else None
         equity, filled = step_day(acct, guard, strategy, costs, set(crypto), d, market.raw_opens.loc[d],
-                                  signal_closes.iloc[: i + 1], value_px.loc[d], sc["rebalance_every"],
+                                  signal_closes.iloc[: i + 1], value_px.loc[d], every,
                                   sc["min_trade_pct"], llm_row)
         if bench is None:     # buy & hold starts at the first day's close, with the same money
             bench = Account(cash=0.0, positions={bench_sym: equity / value_px.at[d, bench_sym]})
@@ -392,7 +405,7 @@ def process_account(name: str, cfg: dict, market: Market, now_utc: datetime, fol
     if acct.pending:
         log.info(f"    {len(acct.pending)} order(s) waiting for the next open.")
 
-    basis = {s: float(value_px.at[days[-1], s]) for s in value_px.columns if np.isfinite(value_px.at[days[-1], s])}
+    basis = {s: float(value_px.at[days[-1], s]) for s in relevant() if np.isfinite(value_px.at[days[-1], s])}
     append_csv(folder / "trades.csv", trades, TRADE_COLUMNS, keep_until)
     append_csv(folder / "equity.csv", equity_rows, EQUITY_COLUMNS, keep_until)
     save_state(folder, {"version": 1, "name": name, "started": started, "account": acct.to_dict(),
@@ -404,8 +417,25 @@ def process_account(name: str, cfg: dict, market: Market, now_utc: datetime, fol
 
 # ----------------------------------------------------------------------------- whole run
 
+def daily_market(cfg: dict, market: Market, now_utc: datetime):
+    """The daily account's market: plus the stock pool, unless daily.wide_universe is off.
+    Returns (market, pool) for process_account, or (None, None) if the pool's prices can't be loaded."""
+    if not cfg.get("daily", {}).get("wide_universe", True):
+        return market, None
+    day = latest_finished_day(market, now_utc, bool(cfg["crypto"]))
+    if day is None:
+        return market, None
+    try:
+        from universe import with_pool
+        wide, symbols, eligible = with_pool(market, day, log=log.info)
+    except Exception as e:
+        log.error(f"daily: the stock pool couldn't be loaded ({e}). The daily account catches up next run.")
+        return None, None
+    return wide, (symbols, eligible)
+
+
 def run(cfg: dict, now_utc: datetime, paper_dir: Path = PAPER_DIR, market: Market | None = None,
-        llama_scores=None) -> int:
+        llama_scores=None, daily_data=None) -> int:
     """One paper trading run. Returns 0 if all went well, 1 if prices couldn't be downloaded,
     2 if the data looked wrong (the accounts were brought up to the day before the problem)."""
     stocks, crypto, bench = cfg["stocks"], cfg["crypto"], cfg["benchmark"]
@@ -424,9 +454,16 @@ def run(cfg: dict, now_utc: datetime, paper_dir: Path = PAPER_DIR, market: Marke
             log.warning(f"Llama: news/scoring step failed ({e}). The llama account continues WITHOUT Llama scores.")
             llama_scores = no_llama_scores
 
+    if daily_data is None and "daily" in account_names(cfg):
+        daily_data = daily_market(cfg, market, now_utc)
+
     code = 0
     for name in account_names(cfg):
         try:
+            if name == "daily":
+                if daily_data[0] is not None:
+                    process_account(name, cfg, daily_data[0], now_utc, paper_dir / name, pool=daily_data[1])
+                continue
             process_account(name, cfg, market, now_utc, paper_dir / name, llama_scores)
         except DataProblem as e:
             log.error(f"{name}: {e} Nothing was traded on that day. Check the data, then run again.")
