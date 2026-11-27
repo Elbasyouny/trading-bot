@@ -75,13 +75,17 @@ LIVE_AT = "17:45:00+03:00"     # 17:45 Kuwait = 9:45 New York in winter, 10:45 i
 
 def live_task_xml(pythonw: Path, workdir: Path, first_day: date) -> str:
     """Monday-Friday at 17:45 Kuwait: REAL orders, only if live trading is armed (live_trade.py --arm).
-    A missed run is NOT started later: outside market hours it couldn't trade anyway."""
+    A missed run is NOT started later: outside market hours it couldn't trade anyway.
+    WakeToRun: a sleeping PC wakes up for it (not a PC that is shut down). Windows must allow
+    wake timers: Control Panel > Power Options > Change plan settings > Change advanced power
+    settings > Sleep > Allow wake timers = Enable."""
     xml = task_xml(pythonw, workdir, first_day)
     xml = xml.replace(f"T{RUN_AT}", f"T{LIVE_AT}")
     xml = xml.replace("<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>",
                       "<ScheduleByWeek><WeeksInterval>1</WeeksInterval><DaysOfWeek><Monday /><Tuesday />"
                       "<Wednesday /><Thursday /><Friday /></DaysOfWeek></ScheduleByWeek>")
     xml = xml.replace("<StartWhenAvailable>true</StartWhenAvailable>", "<StartWhenAvailable>false</StartWhenAvailable>")
+    xml = xml.replace("<ExecutionTimeLimit>", "<WakeToRun>true</WakeToRun>\n    <ExecutionTimeLimit>")
     xml = xml.replace("<Arguments>paper_trade.py</Arguments>", "<Arguments>live_trade.py --live --scheduled</Arguments>")
     return xml.replace("daily paper trading run (fake money)", "LIVE trading run with REAL money (Mon-Fri)")
 
@@ -101,8 +105,8 @@ def install_live() -> int:
                              capture_output=True, text=True)
     print((res.stdout + res.stderr).strip())
     if res.returncode == 0:
-        print("REAL-money trading will run Monday to Friday at 17:45 Kuwait time. Stop it with "
-              "unschedule_live.bat (and python live_trade.py --disarm).")
+        print("REAL-money trading will run Monday to Friday at 17:45 Kuwait time, waking the PC from sleep "
+              "(not from shut down). Stop it with unschedule_live.bat.")
     return res.returncode
 
 

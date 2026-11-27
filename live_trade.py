@@ -665,6 +665,16 @@ def is_armed(cfg: dict) -> bool:
     return p.exists() and json.loads(p.read_text())["capital_cap"] == float(cfg["live"]["capital_cap"])
 
 
+def keep_awake(on: bool) -> None:
+    """Ask Windows not to sleep until the run is over. A PC the schedule woke up goes back to
+    sleep after about 2 minutes without keyboard or mouse, which could cut a run off mid-orders."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+    ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+
+
 def setup_logging(folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     log.setLevel(logging.INFO)
@@ -699,6 +709,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.arm:
         return cmd_arm(cfg)
     try:
+        keep_awake(True)
         if args.check:
             return cmd_check(cfg, env)
         if args.testnet:
@@ -754,6 +765,8 @@ def main(argv: list[str] | None = None) -> int:
         hint = (" Sign the US stock trading disclaimer in the Binance app first." if e.code == 486410 else "")
         log.error(f"Binance refused: {e}.{hint} State was saved after every filled order.")
         return 1
+    finally:
+        keep_awake(False)
 
 
 if __name__ == "__main__":

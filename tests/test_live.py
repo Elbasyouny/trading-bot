@@ -348,6 +348,13 @@ def test_live_schedule_is_weekdays_during_us_hours_and_never_catches_up(tmp_path
     assert "<Monday /><Tuesday /><Wednesday /><Thursday /><Friday />" in xml and "Saturday" not in xml
     assert "<StartWhenAvailable>false</StartWhenAvailable>" in xml
     assert "<Arguments>live_trade.py --live --scheduled</Arguments>" in xml
+    assert "<WakeToRun>true</WakeToRun>" in xml                          # wakes a sleeping PC
+    assert "WakeToRun" not in task_xml_paper(tmp_path)                   # paper trading doesn't need to
+
+
+def task_xml_paper(tmp_path):
+    from scheduler import task_xml
+    return task_xml(tmp_path / "pythonw.exe", tmp_path, pd.Timestamp("2026-11-30").date())
 
 
 def test_scheduled_live_run_needs_arming(tmp_path, monkeypatch):
