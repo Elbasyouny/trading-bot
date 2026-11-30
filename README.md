@@ -23,7 +23,7 @@ fine-tuning, is still to do (see the roadmap).
 | `live_check.bat` | Read-only test of your Binance API key: its permissions and your balances |
 | `live_testnet.bat` | Buys and sells a little BTC/ETH on the Binance spot testnet (fake money) |
 | `live_trade.bat` | **REAL orders.** Shows the plan, then you type a confirmation |
-| `schedule_live.bat` / `unschedule_live.bat` | **REAL money** every weekday at 17:45 Kuwait (only after `--arm`) / stop it |
+| `schedule_live.bat` / `unschedule_live.bat` | **REAL money** every weekday, hourly 17:45-23:45 Kuwait (asks you to type the arm phrase first) / stop it |
 
 ## Setup (Windows)
 
@@ -223,7 +223,9 @@ initiative, and nobody turns live mode on for you.
 5. **First real run:** during US market hours, run `live_dry_run.bat` to see the plan, then
    `live_trade.bat` and type the confirmation. Check the result in the Binance app and in
    `live/trades.csv`.
-6. **Automatic (optional):** `.venv\Scripts\python live_trade.py --arm`, then `schedule_live.bat`.
+6. **Automatic (optional):** double-click `schedule_live.bat`. It asks you to type
+   `ARM LIVE TRADING UP TO $50`, then creates the task. Set up before 23:45 on a weekday, it
+   starts that same day. The PC must stay on or asleep (not shut down) with you signed in.
    To stop: `unschedule_live.bat`.
 
 If your home IP address changes, Binance rejects the key (error -2015). Add the new IP to the

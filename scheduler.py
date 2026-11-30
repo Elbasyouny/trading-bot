@@ -102,7 +102,9 @@ def install_live() -> int:
     if not live_trade.is_armed(cfg):
         print("Live trading is not armed. First run:  .venv\\Scripts\\python live_trade.py --arm")
         return 2
-    xml = live_task_xml(_pythonw(), ROOT, date.today() + timedelta(days=1))
+    # First day today: installed before 23:45 on a weekday, today's remaining hourly runs happen too.
+    # (Safe because a missed live run is never started late: StartWhenAvailable is off.)
+    xml = live_task_xml(_pythonw(), ROOT, date.today())
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "task.xml"
         path.write_text(xml, encoding="utf-16")

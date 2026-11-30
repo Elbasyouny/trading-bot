@@ -136,3 +136,20 @@ def test_scheduled_live_runs_repeat_every_hour(tmp_path):
     xml = live_task_xml(tmp_path / "pythonw.exe", tmp_path, pd.Timestamp("2026-11-30").date())
     assert "<Repetition><Interval>PT1H</Interval><Duration>PT6H</Duration>" in xml
     assert xml.index("<Repetition>") < xml.index("<StartBoundary>")
+
+
+def test_scheduling_live_before_the_runs_starts_the_same_day(monkeypatch):
+    from datetime import date
+    import scheduler
+    sent = {}
+
+    def fake_run(cmd, **kw):          # instead of schtasks: keep the task definition, create nothing
+        if "/XML" in cmd:
+            sent["xml"] = open(cmd[cmd.index("/XML") + 1], encoding="utf-16").read()
+        return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(lt, "is_armed", lambda cfg: True)
+    monkeypatch.setattr(scheduler.subprocess, "run", fake_run)
+    assert scheduler.install_live() == 0
+    assert f"<StartBoundary>{date.today().isoformat()}T17:45:00+03:00</StartBoundary>" in sent["xml"]
+    assert "<StartWhenAvailable>false</StartWhenAvailable>" in sent["xml"]   # a missed run never starts late
