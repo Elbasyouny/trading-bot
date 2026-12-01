@@ -327,7 +327,12 @@ def apply_fill(state: dict, f: Fill) -> None:
         pos[f.symbol] = pos.get(f.symbol, 0.0) + f.qty
         state["cash"] -= f.value
     else:
-        pos[f.symbol] = max(pos.get(f.symbol, 0.0) - f.qty, 0.0)
+        left = max(pos.get(f.symbol, 0.0) - f.qty, 0.0)
+        # Crumbs left by rounding (Binance shows shares to 9 decimals, fills to 8: e.g. 0.000000004
+        # of a share) can never be sold, and would take one of the strategy's slots: drop them.
+        if f.price > 0 and left * f.price < 0.01:
+            left = 0.0
+        pos[f.symbol] = left
         state["cash"] += f.value
 
 

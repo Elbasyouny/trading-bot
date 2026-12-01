@@ -306,3 +306,15 @@ def test_add_pool_puts_the_pool_on_the_market_calendar(tmp_path, monkeypatch):
     assert wide.closes.index.equals(m.closes.index)
     assert bool(pool.eligible.at[LAST, "BIG"]) and not bool(pool.eligible.at[LAST, "TINY"])
     assert bool(pool.eligible.at[LAST, "AAA"])
+
+
+def test_a_sell_leaves_no_unsellable_crumbs_but_a_partial_sell_keeps_the_rest():
+    # Bought 0.09272678 MDT (the fill, 8 decimals); the wallet holds 0.092726776 (9 decimals) and the
+    # sell is for that: 0.000000004 of a share would stay on the books and take a slot forever.
+    state = lt.new_state(50.0, "2026-11-20")
+    state["positions"]["MDT"] = 0.09272678
+    lt.apply_fill(state, lt.Fill("MDT", "SELL", 0.092726776, 9.10, 0.17, "FILLED", "1", 98.0))
+    assert state["positions"]["MDT"] == 0.0
+    state["positions"]["KO"] = 0.2
+    lt.apply_fill(state, lt.Fill("KO", "SELL", 0.1, 9.0, 0.17, "FILLED", "2", 95.0))
+    assert abs(state["positions"]["KO"] - 0.1) < 1e-12
