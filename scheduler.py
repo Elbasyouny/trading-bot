@@ -70,27 +70,32 @@ def task_xml(pythonw: Path, workdir: Path, first_day: date) -> str:
 
 
 LIVE_TASK = r"\TradingBot\Live trading"
-LIVE_AT = "17:45:00+03:00"     # 17:45 Kuwait = 9:45 New York in winter, 10:45 in summer: inside market hours
+# 17:45 Kuwait = 9:45 New York in winter, 10:45 in summer: inside market hours. Then every hour until
+# 23:45 Kuwait (15:45 New York in winter): one check an hour when live.check_every_hour is on;
+# otherwise the later runs just say "already traded today".
+LIVE_HOURS = [f"{h}:45:00+03:00" for h in range(17, 24)]
 
 
 def live_task_xml(pythonw: Path, workdir: Path, first_day: date) -> str:
-    """Monday-Friday at 17:45 Kuwait: REAL orders, only if live trading is armed (live_trade.py --arm).
-    A missed run is NOT started later: outside market hours it couldn't trade anyway.
+    """Monday-Friday at 17:45, 18:45, ... 23:45 Kuwait: REAL orders, only if live trading is armed
+    (live_trade.py --arm). A missed run is NOT started later: outside market hours it couldn't trade anyway.
     WakeToRun: a sleeping PC wakes up for it (not a PC that is shut down). Windows must allow
     wake timers: Control Panel > Power Options > Change plan settings > Change advanced power
     settings > Sleep > Allow wake timers = Enable."""
     xml = task_xml(pythonw, workdir, first_day)
-    xml = xml.replace(f"T{RUN_AT}", f"T{LIVE_AT}")
-    xml = xml.replace("<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>",
-                      "<ScheduleByWeek><WeeksInterval>1</WeeksInterval><DaysOfWeek><Monday /><Tuesday />"
-                      "<Wednesday /><Thursday /><Friday /></DaysOfWeek></ScheduleByWeek>")
+    # One trigger per hour, not one trigger repeated every hour: Windows sets its wake-up alarm only
+    # for a trigger's start, never for its repeats (powercfg /waketimers at 18:45 on 2026-12-03 showed
+    # the alarm for the next day's 17:45, not 19:45), so a PC put to sleep slept through the repeats.
+    start, end = xml.index("  <Triggers>"), xml.index("</Triggers>") + len("</Triggers>\n")
+    triggers = "".join(f"""    <CalendarTrigger>
+      <StartBoundary>{first_day.isoformat()}T{at}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByWeek><WeeksInterval>1</WeeksInterval><DaysOfWeek><Monday /><Tuesday /><Wednesday /><Thursday /><Friday /></DaysOfWeek></ScheduleByWeek>
+    </CalendarTrigger>
+""" for at in LIVE_HOURS)
+    xml = xml[:start] + "  <Triggers>\n" + triggers + "  </Triggers>\n" + xml[end:]
     xml = xml.replace("<StartWhenAvailable>true</StartWhenAvailable>", "<StartWhenAvailable>false</StartWhenAvailable>")
     xml = xml.replace("<ExecutionTimeLimit>", "<WakeToRun>true</WakeToRun>\n    <ExecutionTimeLimit>")
-    # Again every hour until 23:45 Kuwait (15:45 New York in winter): one check an hour when
-    # live.check_every_hour is on; otherwise the later runs just say "already traded today".
-    xml = xml.replace("<CalendarTrigger>\n      <StartBoundary>",
-                      "<CalendarTrigger>\n      <Repetition><Interval>PT1H</Interval><Duration>PT6H</Duration>"
-                      "<StopAtDurationEnd>false</StopAtDurationEnd></Repetition>\n      <StartBoundary>")
     xml = xml.replace("<Arguments>paper_trade.py</Arguments>", "<Arguments>live_trade.py --live --scheduled</Arguments>")
     return xml.replace("daily paper trading run (fake money)", "LIVE trading run with REAL money (Mon-Fri)")
 

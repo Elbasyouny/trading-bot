@@ -130,12 +130,24 @@ def test_yahoo_prices_from_before_todays_open_are_ignored():
     assert got == {"BRK.B": 500.0}
 
 
-def test_scheduled_live_runs_repeat_every_hour(tmp_path):
+def test_scheduled_live_runs_have_their_own_start_every_hour_so_each_wakes_the_pc(tmp_path):
+    import re
+    import xml.etree.ElementTree as ET
     import pandas as pd
     from scheduler import live_task_xml
     xml = live_task_xml(tmp_path / "pythonw.exe", tmp_path, pd.Timestamp("2026-11-30").date())
-    assert "<Repetition><Interval>PT1H</Interval><Duration>PT6H</Duration>" in xml
-    assert xml.index("<Repetition>") < xml.index("<StartBoundary>")
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    root = ET.fromstring(re.sub(r"^<\?xml[^>]*\?>", "", xml))         # well-formed XML
+    triggers = root.findall("t:Triggers/t:CalendarTrigger", ns)
+    assert [t.find("t:StartBoundary", ns).text for t in triggers] == [
+        f"2026-11-30T{h}:45:00+03:00" for h in range(17, 24)]          # 17:45, 18:45 ... 23:45 Kuwait
+    for t in triggers:                                                 # Monday to Friday only
+        days = [d.tag.split("}")[1] for d in t.find("t:ScheduleByWeek/t:DaysOfWeek", ns)]
+        assert days == ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
+    assert "Repetition" not in xml               # Windows doesn't wake the PC for a trigger's repeats
+    assert root.find("t:Settings/t:WakeToRun", ns).text == "true"
+    assert root.find("t:Settings/t:StartWhenAvailable", ns).text == "false"
+    assert root.find("t:Actions/t:Exec/t:Arguments", ns).text == "live_trade.py --live --scheduled"
 
 
 def test_scheduling_live_before_the_runs_starts_the_same_day(monkeypatch):
