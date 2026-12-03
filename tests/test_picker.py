@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from engine import Costs
-from picker import (FEATURES, PickerStrategy, SpyParkedPicker, calm, excess_return, feature_frames, fit,
+from picker import (FEATURES, PickerStrategy, SpyParkedPicker, calibrate, calm, excess_return, feature_frames, fit,
                     forward_return, predict, risk_units, round_trip_hurdle, to_rows, train_rows_before)
 
 BINANCE = Costs(stock_commission=0.17, stock_fee_pct=0.05, stock_slippage_pct=0.10)
@@ -162,6 +162,36 @@ def test_spy_is_not_traded_while_the_picks_stay_the_same():
     strat = SpyParkedPicker(preds, 5, 2, BINANCE, 50)
     w = strat.target_weights(pd.DataFrame(index=days[:1], columns=["AAA", "SPY"]), held={"SPY": 0.87})
     assert w["SPY"] == pytest.approx(0.87)                      # drifted from 0.90: no top-up, no fee
+
+
+def daily_rows(pred, actual, days=60, per_day=50):
+    idx = pd.MultiIndex.from_product([pd.bdate_range("2020-01-01", periods=days), range(per_day)])
+    return pd.Series(pred, index=idx), pd.Series(actual, index=idx)
+
+
+def test_calibration_shrinks_over_confident_predictions_to_their_real_size():
+    rng = np.random.default_rng(3)
+    p = rng.normal(0, 0.02, 3000)
+    pred, actual = daily_rows(p, 0.3 * p + rng.normal(0, 0.002, 3000))       # really worth 30% of the forecast
+    a, b = calibrate(pred, actual)
+    assert b == pytest.approx(0.3, abs=0.05) and abs(a) < 0.003
+
+
+def test_calibration_never_flips_or_stretches_predictions():
+    rng = np.random.default_rng(4)
+    p = rng.normal(0, 0.02, 3000)
+    a, b = calibrate(*daily_rows(p, -p))                                       # the model was backwards
+    assert b == 0.0                                                            # so its ranking is ignored
+    a, b = calibrate(*daily_rows(p, 3 * p))
+    assert b == 1.0                                                            # never trusted more than 1:1
+    assert calibrate(pd.Series(dtype=float), pd.Series(dtype=float)) == (0.0, 0.0)
+
+
+def test_calibration_uses_each_days_top_picks_and_caps_huge_outliers():
+    pred, actual = daily_rows(np.tile(np.arange(50.0), 60) / 1000, 0.0)
+    actual[actual.index[49]] = 50.0                                            # one +5,000% outlier on a top pick
+    a, b = calibrate(pred, actual, top=5, clip=0.30)
+    assert a + b * 0.049 < 0.30                                                # capped: it can't dominate
 
 
 def test_rows_are_built_only_where_the_stock_may_be_bought():

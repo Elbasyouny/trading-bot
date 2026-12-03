@@ -65,6 +65,7 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `picker.py` | The trade-picker AI: 27 features per stock-day, a gradient-boosted tree model (scikit-learn) predicting the next 5-20 days' gain, and `PickerStrategy`, which buys only what beats the round-trip fee |
 | `research_picker.py` | Research only: trains the picker year by year inside 2015-2021 (walk-forward) and replays its trades at $50 with real fees. Writes `results/picker/` |
 | `research_picker_spy.py` | Research only: version 2 of the picker: learns gains over SPY per unit of risk, calm stocks only, money parked in SPY. Writes `results/picker_spy/` |
+| `research_picker_choose.py` | Research only: calibrates version 2's forecasts year by year and chooses one setting by a rule fixed in advance (or "hold SPY"). Writes `results/picker_choose/` |
 | `risk.py` | The risk guard: hard limits the strategy and the AI can never override, plus the kill switch |
 | `engine.py` | Processes one trading day: fill yesterday's orders at today's open, value at the close, decide tomorrow's orders. Shared by the backtest and the paper trader |
 | `backtest.py` | Replays history day by day through `engine.py` |
@@ -407,6 +408,28 @@ and one trade carries the best ones: Tencent Music (TME) bought in March 2020, +
 of the 40-day bot's $170 of pick profits; without its 3 best picks it made +$12. Drops of 36-79%
 in most versions. Survivorship bias still flatters it, less than version 1 (no lottery stocks).
 
+## Research: calibrating the picker and choosing ONE setting (`research_picker_choose.py`)
+
+**Calibration:** for each test year Y, a helper model trained before Y-1 predicts Y-1; comparing
+its favorite picks' predicted and real gains over SPY says how much to shrink the forecasts
+(never stretch or flip them), and year Y's forecasts are shrunk that way. Nothing from Y is used.
+
+**The rule, written into the script before it ever ran:** a setting qualifies only if, replayed
+over 2018-2021 without the kill switch, it beat "SPY bought once" in at least 3 of the 4 years
+AND its picks still made money without their single best pick. The qualifier with the highest
+median yearly lead wins; if none qualifies, hold SPY.
+
+**Result: none qualifies.** Realistic forecasts rarely clear the 1.9% cost of leaving SPY and
+coming back, and the picks that did trade beat SPY in at most 2 of 4 years. The best end values
+($95.75, $92.66) come from versions that made 2-5 picks and otherwise just held SPY ($85.96).
+The skill doesn't carry over from one year to the next: holding 40 days, the 2020 calibration saw
+no skill (shrink x0) and that year the favorite beat SPY by +10.4%; the 2021 calibration trusted it
+(x0.91) and the favorite then trailed SPY by 3.5%. That is what noise looks like.
+
+What it says: with $50 and Binance's $0.17 minimum fee, nothing tested here (the dip rule in any
+size, the first AI, the risk-aware AI) reliably beat just holding SPY. The unseen 2022-now years
+are still untouched, since there is no qualifying setting to test on them.
+
 ## Risk guard (in `config.yaml` under `risk:`)
 
 - No single symbol over 25% of the account; all crypto together at most 20%.
@@ -437,7 +460,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 170 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
+`python -m pytest` runs 173 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that
@@ -459,7 +482,9 @@ only what beats the round-trip fee, holds for the horizon and keeps a stock (no 
 it's still expected to rise; and the model really learns a planted pattern. Version 2: only
 $5+ stocks with a typical daily move of 3% or less can be picked; the label is the gain over SPY
 in units of the stock's typical move; money waits in SPY, a pick must beat SPY by more than 4
-orders' cost, and SPY isn't traded while the picks stay the same.
+orders' cost, and SPY isn't traded while the picks stay the same. Calibration shrinks
+over-confident forecasts to their real size, uses each day's top picks, caps huge outliers, and
+never flips or stretches a forecast.
 
 The paper trading tests check: when a day counts as finished (winter and summer time);
 catching up 40 days in one run gives exactly the same accounts as 40 daily runs, and the

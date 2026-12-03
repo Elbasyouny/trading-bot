@@ -168,6 +168,25 @@ def predict(model, X: pd.DataFrame) -> pd.Series:
     return pd.Series(model.predict(X[FEATURES].to_numpy()), index=X.index)
 
 
+def calibrate(pred: pd.Series, actual: pd.Series, top: int = 5, clip: float = 0.30) -> tuple[float, float]:
+    """How big the model's favorite picks' gains really were, compared with what it predicted.
+
+    Fits actual = a + b x predicted on each day's `top` predictions (the ones the bot would buy),
+    on days the model hadn't seen. Picking the best of ~500 noisy predictions makes the winner look
+    better than it is ("winner's curse"), so b is usually well under 1. b is kept between 0 and 1:
+    predictions are only ever shrunk, never stretched or flipped. b = 0 means no skill was seen:
+    every calibrated prediction is then the same, and the bot just holds SPY unless that's huge.
+    Realized gains are capped at +-clip so one +185% trade can't decide the fit."""
+    df = pd.DataFrame({"p": pred, "y": actual}).dropna()
+    if df.empty:
+        return 0.0, 0.0
+    df = df[df.groupby(level=0)["p"].rank(ascending=False, method="first") <= top]
+    y = df["y"].clip(-clip, clip)
+    b = float(np.polyfit(df["p"], y, 1)[0]) if len(df) >= 30 and df["p"].std() > 0 else 0.0
+    b = min(max(b, 0.0), 1.0)
+    return float(y.mean() - b * df["p"].mean()), b
+
+
 def round_trip_hurdle(costs: Costs, position_dollars: float) -> float:
     """What a buy + sell costs, as a share of the position: two fees plus slippage both ways.
     $45 with Binance's fee: 2 x $0.17 / $45 + 2 x 0.10% = 0.96%."""
