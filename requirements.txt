@@ -6,3 +6,4 @@ yfinance>=0.2.40
 requests>=2.31
 tzdata>=2024.1      # time-zone database for zoneinfo (Windows doesn't ship one)
 pytest>=8.0         # unit tests in tests/
+scikit-learn>=1.5   # the trade-picker AI (gradient-boosted trees, picker.py)

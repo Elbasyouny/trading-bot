@@ -62,6 +62,8 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `research_daily.py` | Research only: backtests the daily bot against the weekly one and buy & hold, on your 9 symbols and (`--wide`) the wider universe. Writes `results/daily/` |
 | `research_hourly.py` | Research only: the daily bot vs the same rule checked every hour vs an hourly rule, on 2 years of hourly prices (`--download` first). Writes `results/hourly/` |
 | `research_fees.py` | Research only: the daily rule with Binance's real $0.17-minimum stock fee at $50, holding 5, 3, 2 or 1 stocks; 2015-2021 only. Writes `results/fees/` |
+| `picker.py` | The trade-picker AI: 27 features per stock-day, a gradient-boosted tree model (scikit-learn) predicting the next 5-20 days' gain, and `PickerStrategy`, which buys only what beats the round-trip fee |
+| `research_picker.py` | Research only: trains the picker year by year inside 2015-2021 (walk-forward) and replays its trades at $50 with real fees. Writes `results/picker/` |
 | `risk.py` | The risk guard: hard limits the strategy and the AI can never override, plus the kill switch |
 | `engine.py` | Processes one trading day: fill yesterday's orders at today's open, value at the close, decide tomorrow's orders. Shared by the backtest and the paper trader |
 | `backtest.py` | Replays history day by day through `engine.py` |
@@ -342,6 +344,37 @@ mostly that first loss). Fewer, bigger positions lose less, but still lose: even
 0.75% per buy + sell, several times the rule's average trade. A bot this size has to trade far less
 often and only when the expected move is well above the fee.
 
+## Research: the trade-picker AI (`picker.py`, `research_picker.py`, nothing here trades)
+
+A model trained only on trading data: for every stock it may buy, every day, it predicts the gain
+over the next 5, 10 or 20 trading days from 27 measurements taken at the close (returns over 1 day
+to 1 year, RSI, distance from moving averages, volatility, 1-year high/low, volume, the market's
+trend and breadth). Gradient-boosted trees (scikit-learn), cautious fixed settings. The bot buys
+only when the predicted gain beats the round trip (two $0.17 fees + slippage: 0.96% on $45) by 0%
+or 1% more. Walk-forward inside 2015-2021: each test year (2018-2021) is predicted by a model
+trained only on earlier years. $50, real fee; 2022-now still unseen.
+
+- **Prediction skill is weak:** rank correlation between predicted and actual gains +0.003 to
+  +0.033 in 2018-2020 (0 = no skill), and negative in 2021 (-0.023 to -0.039).
+- **With your 20% kill switch,** every AI version was stopped in 2018 after 2-12 orders and ended
+  with $39.60-$48.56. One or two volatile stocks fall 20% easily.
+- **Without it (research only),** results swing wildly between near-identical settings:
+
+| Bot (no kill switch) | $50 became | Per year | Worst drop | Trades |
+|---|---|---|---|---|
+| AI: hold 5 days, 1 stock | $294.30 | +55.9% | -79.8% | 80 orders |
+| AI: hold 5 days, 2 stocks | $46.58 | -1.8% | -57.4% | 132 orders |
+| AI: hold 10 days, 1 stock | $32.29 | -10.4% | -59.0% | 45 orders |
+| AI: hold 20 days, 2 stocks | $118.21 | +24.0% | -33.6% | 65 orders |
+| plain dip rule, 1 stock | $9.99 | -33.2% | -92.0% | 334 orders |
+| SPY, bought once | about $94 | +17.3% | -33.7% | 1 order |
+
+What it says: the AI mostly learned "buy the most volatile, beaten-down stocks". The winners come
+from a few lottery-ticket trades in the 2020-21 frenzy (PLUG +178%, PDD +133%, FCEL +102%, MRNA,
+TSLA); without its 5 best trades the 20-day version lost money. That pattern looks far better here
+than it was, because the stock list holds only today's survivors: the volatile stocks that went
+to zero are missing. Not good enough to spend the unseen 2022-now years on.
+
 ## Risk guard (in `config.yaml` under `risk:`)
 
 - No single symbol over 25% of the account; all crypto together at most 20%.
@@ -372,7 +405,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 153 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
+`python -m pytest` runs 166 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that
@@ -383,6 +416,15 @@ can't be sold except by the kill switch.
   cash is under 5%, crypto creeping over 20%, a position $3 over its cap).
 - **Kill switch:** sells everything the next day (including a $3 leftover), never
   buys again, and stays on after the state is saved and reloaded.
+
+- **Fees:** a stock order pays Binance's $0.17 minimum or 0.05%, whichever is larger, and the
+  fee fits in the cash.
+
+The trade-picker AI tests check: rewriting every price, volume and SPY value after a day changes
+none of that day's 27 features; the label is bought at the next open and sold `horizon` days
+later; a model tested on a year is trained only on labels that ended before that year; it buys
+only what beats the round-trip fee, holds for the horizon and keeps a stock (no new fees) while
+it's still expected to rise; and the model really learns a planted pattern.
 
 The paper trading tests check: when a day counts as finished (winter and summer time);
 catching up 40 days in one run gives exactly the same accounts as 40 daily runs, and the
