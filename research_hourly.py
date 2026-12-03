@@ -229,6 +229,7 @@ def table(rows: list[dict]) -> str:
 
 
 def main_run() -> int:
+    from dataclasses import replace
     import yaml
     from engine import Costs
     from risk import RiskLimits
@@ -236,8 +237,8 @@ def main_run() -> int:
     h_open, h_close, d_close, eligible, spy, syms = load_all(cfg)
     print(f"{len(syms)} stocks, {len(h_close)} hour bars from {h_close.index[0]} to {h_close.index[-1]}", flush=True)
     costs = Costs(**cfg["costs"])
-    double = Costs(stock_commission=0.0, stock_slippage_pct=2 * costs.stock_slippage_pct,
-                   crypto_fee_pct=costs.crypto_fee_pct, crypto_slippage_pct=2 * costs.crypto_slippage_pct)
+    double = replace(costs, stock_slippage_pct=2 * costs.stock_slippage_pct,   # fees stay as they are
+                     crypto_slippage_pct=2 * costs.crypto_slippage_pct)
     limits = RiskLimits(**cfg["risk"])
     # Research only, never for trading: the same bots with the kill switch off, to see how the rules
     # themselves did after a crash that would have stopped them. Your real limits don't change.

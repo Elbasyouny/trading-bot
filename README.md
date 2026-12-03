@@ -61,6 +61,7 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `universe.py` | The wider universe: Binance's list of ~6,300 fractional stocks, ranked by dollar volume, leveraged/inverse funds removed, prices in `data/universe/`. Keeps the pool's prices up to date for the daily paper account and live trading |
 | `research_daily.py` | Research only: backtests the daily bot against the weekly one and buy & hold, on your 9 symbols and (`--wide`) the wider universe. Writes `results/daily/` |
 | `research_hourly.py` | Research only: the daily bot vs the same rule checked every hour vs an hourly rule, on 2 years of hourly prices (`--download` first). Writes `results/hourly/` |
+| `research_fees.py` | Research only: the daily rule with Binance's real $0.17-minimum stock fee at $50, holding 5, 3, 2 or 1 stocks; 2015-2021 only. Writes `results/fees/` |
 | `risk.py` | The risk guard: hard limits the strategy and the AI can never override, plus the kill switch |
 | `engine.py` | Processes one trading day: fill yesterday's orders at today's open, value at the close, decide tomorrow's orders. Shared by the backtest and the paper trader |
 | `backtest.py` | Replays history day by day through `engine.py` |
@@ -269,7 +270,8 @@ Universe for the wide test (`universe.py`): the 400 most traded (in dollars) of 
 fractional stocks plus the 100 most traded under $10, from Yahoo's screener (company shares only,
 so no leveraged ETFs). Each day only stocks over $1 trading $10M+ a day may be bought.
 
-Results (27 Nov 2026; costs as in `config.yaml`; win % = share of finished trades that made money):
+Results (27 Nov 2026; costs as in `config.yaml` then, with NO stock fee: see "Binance's real stock fee"
+below; win % = share of finished trades that made money):
 
 | Period | Bot | Per year | Worst drop | Trades a week | Win % | SPY per year |
 |---|---|---|---|---|---|---|
@@ -317,6 +319,28 @@ was rare (2% of trades). Its +10.8% is partly luck: the kill switch stopped it i
 just before more losses (without it: +3.5% a year and a -34.6% drop). The hourly rule loses money
 (too many trades, costs, the order limit). None beat simply holding SPY. Two years is short, and
 the survivorship bias of the wide list still applies.
+
+## Research: Binance's real stock fee at $50 (`research_fees.py`, nothing here trades)
+
+The research above assumed Binance Stocks charges no fee. In fact every real order paid **at least
+$0.17** (0.05% above $340), so `config.yaml` now says so and every backtest charges it. On a $9
+order that is 1.9% each way, 3.8% for a buy plus a sell; the rule's average trade earned +0.16%.
+
+The same rule, 500 stocks, $50, only 2015-2021 (2022-now stays unseen for later honest tests):
+
+| Bot | Per year | $50 became | Worst drop | Win % | Avg trade | Fees paid | Kill switch |
+|---|---|---|---|---|---|---|---|
+| 5 stocks of $9, fee $0 (old research) | +3.9% | $63.49 | -22.9% | 64% | +0.16% | $0.00 | Nov 2018 |
+| 5 stocks of $9, real fee (live now) | -4.1% | $38.56 | -22.9% | 10% | -3.41% | $13.94 | Dec 2015 |
+| 3 stocks of $15, real fee | -3.6% | $39.87 | -20.8% | 18% | -1.91% | $12.92 | Jan 2016 |
+| 2 stocks of $22, real fee | -3.2% | $40.77 | -20.1% | 31% | -1.56% | $9.52 | Jan 2016 |
+| 1 stock of $45, real fee | -2.9% | $41.54 | -20.2% | 39% | -1.65% | $5.61 | Jan 2016 |
+
+SPY over the same years: +16.8% a year. What it says: at $50 the fee eats every version of this
+rule. All four hit the 20% kill switch within 2-3 months and then sat in cash (so "per year" is
+mostly that first loss). Fewer, bigger positions lose less, but still lose: even one $45 stock pays
+0.75% per buy + sell, several times the rule's average trade. A bot this size has to trade far less
+often and only when the expected move is well above the fee.
 
 ## Risk guard (in `config.yaml` under `risk:`)
 

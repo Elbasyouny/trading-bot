@@ -123,6 +123,24 @@ def test_cash_never_goes_negative(seed, name):
                after_day=after_day)
 
 
+def test_a_stock_order_pays_binances_minimum_fee_or_the_percentage_whichever_is_larger():
+    binance = Costs(stock_commission=0.17, stock_fee_pct=0.05, stock_slippage_pct=0.0)
+    assert binance.stock_fee(9.0) == pytest.approx(0.17)          # 0.05% of $9 is $0.0045: the minimum
+    assert binance.stock_fee(1000.0) == pytest.approx(0.50)       # 0.05% of $1,000 is over the minimum
+    assert binance.stock_fee(-9.0) == pytest.approx(0.17)         # sells pay it too
+    for cash in (9.0, 50.0, 1000.0, 0.10):                        # the most a buy can be, fee included
+        v = binance.stock_affordable(cash)
+        assert v >= 0 and (v == 0 or v + binance.stock_fee(v) == pytest.approx(cash))
+    assert Costs().stock_fee(9.0) == 0.0                          # defaults unchanged: no fee
+
+    acct = Account(cash=9.0, pending=[["AAA", 1.0, 9.0]])         # $9 order with exactly $9 cash
+    opens = pd.Series({"AAA": 9.0})
+    _, trades = step_day(acct, RiskGuard(LIMITS, CRYPTO), AlwaysBuy(), binance, set(CRYPTO), DAY,
+                         opens, pd.DataFrame([opens], index=[DAY]), opens, 5, 0.03, decide=False)
+    assert trades[0]["fee"] == pytest.approx(0.17) and acct.cash == pytest.approx(0.0, abs=1e-9)
+    assert acct.positions["AAA"] == pytest.approx(8.83 / 9.0)     # the fee came out of the $9
+
+
 def test_buy_shrinks_when_the_price_jumps_overnight():
     """Orders decided at $10 and $10,000; overnight the prices double and triple."""
     acct = Account(cash=100.0, pending=[["AAA", 9.0, 10.0], ["BTCUSDT", 0.001, 10_000.0]])

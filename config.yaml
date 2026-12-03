@@ -21,7 +21,8 @@ start_cash: 1000
 
 # ---------- Trading costs (Binance) ----------
 costs:
-  stock_commission: 0.0       # Binance Stocks: zero commission
+  stock_commission: 0.17      # Binance Stocks: at least $0.17 per order (every real order paid it, Nov-Dec 2026;
+  stock_fee_pct: 0.05         #   was 0 here before). Above $340 an order pays 0.05% (Binance's feeRate 0.0005) instead
   stock_slippage_pct: 0.10    # new service, unknown fill quality: assume slightly worse prices
   crypto_fee_pct: 0.10        # Binance standard spot fee
   crypto_slippage_pct: 0.05

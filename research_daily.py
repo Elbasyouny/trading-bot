@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -167,8 +168,8 @@ def main() -> int:
         wide_daily = (lambda: DipBuyStrategy(eligible=eligible), 1)
         rows += run_all(f"{len(pool)} stocks", opens, closes, crypto, cfg, {"daily": wide_daily},
                         bench.reindex(closes.index).ffill(), costs)
-        double = Costs(stock_commission=0.0, stock_slippage_pct=2 * costs.stock_slippage_pct,
-                       crypto_fee_pct=costs.crypto_fee_pct, crypto_slippage_pct=2 * costs.crypto_slippage_pct)
+        double = replace(costs, stock_slippage_pct=2 * costs.stock_slippage_pct,   # fees stay as they are
+                         crypto_slippage_pct=2 * costs.crypto_slippage_pct)
         rows += run_all(f"{len(pool)} stocks 2x costs", opens, closes, crypto, cfg, {"daily": wide_daily},
                         bench.reindex(closes.index).ffill(), double)
 

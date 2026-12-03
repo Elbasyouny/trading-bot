@@ -22,10 +22,19 @@ from strategy import TrendMomentumStrategy
 
 @dataclass
 class Costs:
-    stock_commission: float = 0.0      # dollars per stock order (Binance Stocks: zero)
+    stock_commission: float = 0.0      # minimum fee in dollars per stock order
     stock_slippage_pct: float = 0.10   # you buy a bit above / sell a bit below the quoted price
     crypto_fee_pct: float = 0.10       # percent of order value
     crypto_slippage_pct: float = 0.05
+    stock_fee_pct: float = 0.0         # percent of order value; a stock order pays this or the minimum, the larger
+
+    def stock_fee(self, value: float) -> float:
+        """Fee for a stock order worth `value` dollars: the percentage, but at least the minimum."""
+        return max(self.stock_commission, abs(value) * self.stock_fee_pct / 100)
+
+    def stock_affordable(self, cash: float) -> float:
+        """Most a stock buy can be worth so that it and its fee fit in `cash`."""
+        return max(min(cash - self.stock_commission, cash / (1 + self.stock_fee_pct / 100)), 0.0)
 
 
 @dataclass
@@ -68,13 +77,13 @@ def _fill_pending(acct: Account, guard: RiskGuard, costs: Costs, crypto: set, da
             qty = max(qty, -held)                                # can't sell what we don't own
 
         def fee_for(q: float) -> float:
-            return abs(q * fill) * costs.crypto_fee_pct / 100 if is_c else costs.stock_commission
+            return abs(q * fill) * costs.crypto_fee_pct / 100 if is_c else costs.stock_fee(q * fill)
 
         if qty > 0 and qty * fill + fee_for(qty) > acct.cash:    # not enough cash: buy less
             if is_c:
                 qty = acct.cash / (fill * (1 + costs.crypto_fee_pct / 100))
             else:
-                qty = max(acct.cash - costs.stock_commission, 0) / fill
+                qty = costs.stock_affordable(acct.cash) / fill
         liquidating = guard.killed and qty < 0                   # kill switch: sell even tiny leftovers
         if qty == 0 or (abs(qty * fill) < guard.limits.min_order_value and not liquidating):
             continue
