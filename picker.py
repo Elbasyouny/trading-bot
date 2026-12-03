@@ -13,6 +13,9 @@ broad patterns instead of memorizing the past.
 
 No peeking: a feature for day T uses prices up to T's close only (the tests check this), and a
 model that is tested on year Y is trained only on days whose label ended before Y started.
+
+Version 2 (research_picker_spy.py): learns the gain OVER SPY per unit of the stock's risk, only
+calm stocks (calm()), and SpyParkedPicker keeps the money in SPY instead of cash between picks.
 """
 from __future__ import annotations
 
@@ -84,6 +87,29 @@ def forward_return(opens: pd.DataFrame, horizon: int) -> pd.DataFrame:
     return opens.shift(-(horizon + 1)) / opens.shift(-1) - 1
 
 
+# Lottery-ticket filter, fixed BEFORE any test (not tuned): the first AI's profits came from a few
+# huge jumps in very jumpy stocks, the kind that also go to zero (and are missing from our list).
+MIN_PRICE = 5.0            # dollars: no cheap, speculative stocks
+MAX_DAILY_VOL = 0.03       # typical daily move (60-day volatility) at most 3%, about 48% a year
+
+
+def calm(raw_closes: pd.DataFrame, vol60: pd.DataFrame) -> pd.DataFrame:
+    """True where a stock is calm enough to pick: $5+ and a typical daily move of 3% or less."""
+    return (raw_closes >= MIN_PRICE) & (vol60 <= MAX_DAILY_VOL)
+
+
+def excess_return(opens: pd.DataFrame, spy_opens: pd.Series, horizon: int) -> pd.DataFrame:
+    """How much more than SPY each stock made over the same days (bought at T+1's open, sold
+    `horizon` days later): the gain from picking it instead of just holding SPY."""
+    return forward_return(opens, horizon).sub(forward_return(spy_opens.to_frame("SPY"), horizon)["SPY"], axis=0)
+
+
+def risk_units(vol60: pd.DataFrame, horizon: int) -> pd.DataFrame:
+    """A stock's typical move over `horizon` days. Dividing a gain by it gives a gain per unit of
+    risk: a +10% jump of a calm stock counts more than +10% of a wild one."""
+    return vol60 * np.sqrt(horizon)
+
+
 def to_rows(frames: dict[str, pd.DataFrame], mask: pd.DataFrame) -> pd.DataFrame:
     """Long table: one row per (date, symbol) where mask is True, one column per feature."""
     keep = mask.fillna(False).astype(bool).stack(future_stack=True)
@@ -117,11 +143,13 @@ def load_wide(cfg: dict, before: pd.Timestamp | None = None) -> dict:
     cal = cal[cal >= pd.Timestamp(cfg["start_date"])]
     parts = {s: _split_columns(f) for s, f in frames.items()}
     table = lambda key: pd.DataFrame({s: p[key] for s, p in parts.items()}).reindex(cal)   # noqa: E731
-    spy = load_market(["SPY"], [], cfg["start_date"]).closes["SPY"]
+    m = load_market(["SPY"], [], cfg["start_date"])
+    spy, spy_opens = m.closes["SPY"], m.opens["SPY"]
+    if before is not None:
+        spy, spy_opens = spy[spy.index < before], spy_opens[spy_opens.index < before]
     return {"opens": table("opens"), "closes": table("closes"), "raw_closes": table("raw_closes"),
             "volumes": pd.DataFrame({s: f["Volume"] for s, f in frames.items()}).reindex(cal).astype(float),
-            "eligible": may_buy(frames, cal), "spy": spy[spy.index < before] if before is not None else spy,
-            "calendar": cal}
+            "eligible": may_buy(frames, cal), "spy": spy, "spy_opens": spy_opens, "calendar": cal}
 
 
 def make_model():
@@ -129,9 +157,10 @@ def make_model():
     return HistGradientBoostingRegressor(**MODEL_SETTINGS)
 
 
-def fit(X: pd.DataFrame, y: pd.Series):
+def fit(X: pd.DataFrame, y: pd.Series, clip: float = LABEL_CLIP):
+    """Train on rows X with labels y, capped at +-clip so a few huge outliers can't dominate."""
     model = make_model()
-    model.fit(X[FEATURES].to_numpy(), y.clip(-LABEL_CLIP, LABEL_CLIP).to_numpy())
+    model.fit(X[FEATURES].to_numpy(), y.clip(-clip, clip).to_numpy())
     return model
 
 
@@ -159,7 +188,7 @@ class PickerStrategy:
     def __init__(self, preds: pd.DataFrame, horizon: int, slots: int, costs: Costs, account_dollars: float,
                  invested: float = 0.90, margin: float = 0.0, eligible: pd.DataFrame | None = None):
         self.preds, self.horizon, self.slots, self.invested = preds, horizon, slots, invested
-        self.eligible = eligible
+        self.eligible, self.costs, self.account_dollars, self.margin = eligible, costs, account_dollars, margin
         self.size = invested / slots
         self.hurdle = round_trip_hurdle(costs, self.size * account_dollars) + margin
         self.entry: dict[str, int] = {}                  # symbol -> position (in preds.index) when bought
@@ -199,4 +228,31 @@ class PickerStrategy:
             weights[s] = min(self.size, room)
             room -= weights[s]
             self.entry[s] = now
+        return weights
+
+
+class SpyParkedPicker(PickerStrategy):
+    """Like PickerStrategy, but money that isn't in a pick sits in SPY (the S&P 500) instead of cash.
+
+    `preds` must be predicted gains OVER SPY: a pick is worth it only if it beats just holding
+    SPY by more than the cost of leaving SPY and coming back (4 orders: sell SPY, buy the stock,
+    sell it, buy SPY again; about 1.9% on $45) plus `margin`. SPY is bought or sold only when the
+    picks change, so it doesn't pay fees for small drifts.
+    """
+
+    def __init__(self, *args, park: str = "SPY", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.park = park
+        self.hurdle = 2 * round_trip_hurdle(self.costs, self.size * self.account_dollars) + self.margin
+
+    def target_weights(self, closes_hist: pd.DataFrame, llm_scores=None, held: dict | None = None) -> pd.Series:
+        held = {s: w for s, w in (held or {}).items() if w > 0}
+        park_now = held.pop(self.park, 0.0)
+        weights = super().target_weights(closes_hist, llm_scores, held)
+        picks_before, picks_after = set(held), {s for s, v in weights.items() if v > 0}
+        if self.park in weights.index:
+            if picks_after != picks_before or (park_now == 0 and not picks_after):
+                weights[self.park] = max(self.invested - weights.sum(), 0.0)
+            else:
+                weights[self.park] = park_now                  # picks unchanged: leave SPY alone
         return weights

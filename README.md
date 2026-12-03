@@ -64,6 +64,7 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `research_fees.py` | Research only: the daily rule with Binance's real $0.17-minimum stock fee at $50, holding 5, 3, 2 or 1 stocks; 2015-2021 only. Writes `results/fees/` |
 | `picker.py` | The trade-picker AI: 27 features per stock-day, a gradient-boosted tree model (scikit-learn) predicting the next 5-20 days' gain, and `PickerStrategy`, which buys only what beats the round-trip fee |
 | `research_picker.py` | Research only: trains the picker year by year inside 2015-2021 (walk-forward) and replays its trades at $50 with real fees. Writes `results/picker/` |
+| `research_picker_spy.py` | Research only: version 2 of the picker: learns gains over SPY per unit of risk, calm stocks only, money parked in SPY. Writes `results/picker_spy/` |
 | `risk.py` | The risk guard: hard limits the strategy and the AI can never override, plus the kill switch |
 | `engine.py` | Processes one trading day: fill yesterday's orders at today's open, value at the close, decide tomorrow's orders. Shared by the backtest and the paper trader |
 | `backtest.py` | Replays history day by day through `engine.py` |
@@ -375,6 +376,37 @@ TSLA); without its 5 best trades the 20-day version lost money. That pattern loo
 than it was, because the stock list holds only today's survivors: the volatile stocks that went
 to zero are missing. Not good enough to spend the unseen 2022-now years on.
 
+## Research: the trade-picker AI, version 2: risk-aware, parked in SPY (`research_picker_spy.py`)
+
+Changes, fixed before running: it learns how much each stock beats **SPY** over the holding
+period **per unit of the stock's risk** (its typical move over those days); only calm stocks are
+learned from and bought ($5+, typical daily move at most 3%: 83% of stock-days); money that isn't
+in a pick sits in **SPY** (`SpyParkedPicker`), and a pick must be expected to beat SPY by more than
+leaving SPY and coming back costs (4 orders, about 1.9% on $45). Same walk-forward, 2018-2021, $50.
+
+- **Skill is still weak but more consistent:** rank correlation positive in 11 of 12 test
+  years x holding periods (+0.005 to +0.075). Holding 20 days, the model's favorite calm stock
+  beat SPY in all 4 years, by +0.7% to +1.6% per 20 days before costs.
+- **Its predictions are too optimistic:** the favorite almost always "clears" the 1.9% cost, yet
+  on average beats SPY by less than that, so the cost filter barely filters yet.
+- **The 20% kill switch stops everything, even SPY bought once** (March 2020, $50.36 at the
+  end). In a crash like 2020 any bot holding stocks trips it. In real life you'd restart it; the
+  replay just sits in cash afterwards.
+
+| Without the kill switch (research only) | $50 became | Per year | Worst drop | Picks |
+|---|---|---|---|---|
+| SPY bought once (90% invested) | $85.96 | +14.5% | -28.5% | 0 |
+| AI+SPY: hold 40 days, 1 pick | $206.58 | +42.6% | -28.0% | 11 |
+| AI+SPY: hold 40 days, 2 picks | $177.10 | +37.2% | -37.8% | 27 |
+| AI+SPY: hold 20 days, 2 picks, margin 1% | $107.55 | +21.1% | -36.3% | 25 |
+| AI+SPY: hold 20 days, 1 pick | $96.29 | +17.8% | -52.5% | 19 |
+| AI+SPY: hold 10 days, 1 pick, margin 1% | $56.10 | +2.9% | -79.4% | 24 |
+
+10 of the 12 versions ended above SPY bought once. But there are few picks (11-35 in 4 years)
+and one trade carries the best ones: Tencent Music (TME) bought in March 2020, +185%, is $124
+of the 40-day bot's $170 of pick profits; without its 3 best picks it made +$12. Drops of 36-79%
+in most versions. Survivorship bias still flatters it, less than version 1 (no lottery stocks).
+
 ## Risk guard (in `config.yaml` under `risk:`)
 
 - No single symbol over 25% of the account; all crypto together at most 20%.
@@ -405,7 +437,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 166 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
+`python -m pytest` runs 170 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that
@@ -424,7 +456,10 @@ The trade-picker AI tests check: rewriting every price, volume and SPY value aft
 none of that day's 27 features; the label is bought at the next open and sold `horizon` days
 later; a model tested on a year is trained only on labels that ended before that year; it buys
 only what beats the round-trip fee, holds for the horizon and keeps a stock (no new fees) while
-it's still expected to rise; and the model really learns a planted pattern.
+it's still expected to rise; and the model really learns a planted pattern. Version 2: only
+$5+ stocks with a typical daily move of 3% or less can be picked; the label is the gain over SPY
+in units of the stock's typical move; money waits in SPY, a pick must beat SPY by more than 4
+orders' cost, and SPY isn't traded while the picks stay the same.
 
 The paper trading tests check: when a day counts as finished (winter and summer time);
 catching up 40 days in one run gives exactly the same accounts as 40 daily runs, and the

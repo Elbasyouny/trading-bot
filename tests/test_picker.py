@@ -7,8 +7,8 @@ import pandas as pd
 import pytest
 
 from engine import Costs
-from picker import (FEATURES, PickerStrategy, feature_frames, fit, forward_return, predict, round_trip_hurdle,
-                    to_rows, train_rows_before)
+from picker import (FEATURES, PickerStrategy, SpyParkedPicker, calm, excess_return, feature_frames, fit,
+                    forward_return, predict, risk_units, round_trip_hurdle, to_rows, train_rows_before)
 
 BINANCE = Costs(stock_commission=0.17, stock_fee_pct=0.05, stock_slippage_pct=0.10)
 
@@ -108,6 +108,60 @@ def test_the_model_learns_a_planted_pattern_and_ignores_the_future():
     model = fit(X.iloc[:5000], y.iloc[:5000])
     p = predict(model, X.iloc[5000:])
     assert np.corrcoef(p, y.iloc[5000:])[0, 1] > 0.6
+
+
+def test_only_calm_stocks_of_5_dollars_or_more_can_be_picked():
+    raw = pd.DataFrame({"OK": [20.0], "CHEAP": [4.0], "WILD": [20.0], "EDGE": [5.0]})
+    vol = pd.DataFrame({"OK": [0.015], "CHEAP": [0.015], "WILD": [0.06], "EDGE": [0.03]})
+    assert calm(raw, vol).iloc[0].to_dict() == {"OK": True, "CHEAP": False, "WILD": False, "EDGE": True}
+
+
+def test_the_risk_aware_label_is_the_gain_over_spy_in_units_of_the_stocks_typical_move():
+    days = pd.bdate_range("2020-01-01", periods=10)
+    opens = pd.DataFrame({"AAA": np.linspace(100, 109, 10)}, index=days)
+    spy = pd.Series(np.linspace(300, 303, 10), index=days)
+    ex = excess_return(opens, spy, 3)["AAA"]
+    a, s = opens["AAA"], spy                                   # bought at day 1's open, sold at day 4's
+    assert ex.iloc[0] == pytest.approx((a.iloc[4] / a.iloc[1] - 1) - (s.iloc[4] / s.iloc[1] - 1))
+    units = risk_units(pd.DataFrame({"AAA": [0.02] * 10}, index=days), 4)["AAA"]
+    assert units.iloc[0] == pytest.approx(0.04)                # 2% a day over 4 days: about 4%
+
+
+def spy_days(preds, strat, start_held=None):
+    """Run SpyParkedPicker day by day, filling everything; returns each day's targets."""
+    cols = list(preds.columns) + ["SPY"]
+    held, out = dict(start_held or {}), []
+    for i in range(len(preds)):
+        w = strat.target_weights(pd.DataFrame(index=preds.index[: i + 1], columns=cols), held=held)
+        held = {s: v for s, v in w.items() if v > 0}
+        out.append(held)
+    return out
+
+
+def test_money_waits_in_spy_and_a_pick_must_beat_spy_by_more_than_four_orders_cost():
+    days = pd.bdate_range("2021-01-04", periods=8)
+    preds = pd.DataFrame({"SMALL": 0.012, "BIG": np.nan}, index=days)     # predicted gains over SPY
+    strat = SpyParkedPicker(preds, 3, 1, BINANCE, 50)
+    assert strat.hurdle == pytest.approx(2 * round_trip_hurdle(BINANCE, 45))          # about 1.9%
+    log = spy_days(preds, strat)
+    assert log[0] == {"SPY": pytest.approx(0.90)}               # +1.2% over SPY doesn't pay 4 orders
+
+    preds.loc[days[2]:days[4], "BIG"] = 0.05                    # days 2-4: one stock looks great
+    preds.loc[days[5]:, "BIG"] = -0.01                          # then it doesn't
+    strat = SpyParkedPicker(preds, 3, 1, BINANCE, 50)
+    log = spy_days(preds, strat)
+    assert log[1] == {"SPY": pytest.approx(0.90)}
+    assert log[2] == {"BIG": pytest.approx(0.90)}               # SPY sold to pay for the pick
+    assert log[4] == {"BIG": pytest.approx(0.90)}               # held for its 3 days
+    assert log[5] == {"SPY": pytest.approx(0.90)}               # sold, and the money goes back to SPY
+
+
+def test_spy_is_not_traded_while_the_picks_stay_the_same():
+    days = pd.bdate_range("2021-01-04", periods=3)
+    preds = pd.DataFrame({"AAA": 0.0}, index=days)
+    strat = SpyParkedPicker(preds, 5, 2, BINANCE, 50)
+    w = strat.target_weights(pd.DataFrame(index=days[:1], columns=["AAA", "SPY"]), held={"SPY": 0.87})
+    assert w["SPY"] == pytest.approx(0.87)                      # drifted from 0.90: no top-up, no fee
 
 
 def test_rows_are_built_only_where_the_stock_may_be_bought():
