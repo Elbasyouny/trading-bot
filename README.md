@@ -66,6 +66,7 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `research_picker.py` | Research only: trains the picker year by year inside 2015-2021 (walk-forward) and replays its trades at $50 with real fees. Writes `results/picker/` |
 | `research_picker_spy.py` | Research only: version 2 of the picker: learns gains over SPY per unit of risk, calm stocks only, money parked in SPY. Writes `results/picker_spy/` |
 | `research_picker_choose.py` | Research only: calibrates version 2's forecasts year by year and chooses one setting by a rule fixed in advance (or "hold SPY"). Writes `results/picker_choose/` |
+| `research_picker_final.py` | Research only: the one-time test of the chosen AI+SPY setting on the unseen years 2022-now, against SPY bought once and the live dip rule. Writes `results/picker_final/` |
 | `risk.py` | The risk guard: hard limits the strategy and the AI can never override, plus the kill switch |
 | `engine.py` | Processes one trading day: fill yesterday's orders at today's open, value at the close, decide tomorrow's orders. Shared by the backtest and the paper trader |
 | `backtest.py` | Replays history day by day through `engine.py` |
@@ -427,8 +428,38 @@ no skill (shrink x0) and that year the favorite beat SPY by +10.4%; the 2021 cal
 (x0.91) and the favorite then trailed SPY by 3.5%. That is what noise looks like.
 
 What it says: with $50 and Binance's $0.17 minimum fee, nothing tested here (the dip rule in any
-size, the first AI, the risk-aware AI) reliably beat just holding SPY. The unseen 2022-now years
-are still untouched, since there is no qualifying setting to test on them.
+size, the first AI, the risk-aware AI) reliably beat just holding SPY in 2018-2021. You still
+wanted a bot that trades and picks, so the version that did best without adding risk was fixed
+and tested once on the unseen years (next section).
+
+## Research: the one-time test on unseen years, 2022-now (`research_picker_final.py`)
+
+Fixed **before** 2022-now was ever loaded: AI+SPY, hold 10 days, 1 pick, margin 1% (2018-2021:
+$95.75 vs SPY's $85.96, same worst drop). Run once, exactly as a live bot would: each year's model
+is trained only on earlier years and calibrated on the year before. $50, Binance's real fee,
+2022-01-03 to 2026-12-02.
+
+| bot | with your 20% kill switch | without it (research only) | worst drop (without) | orders | fees |
+|---|---|---|---|---|---|
+| SPY bought once | $40.09, stopped 2022-06-14 | $75.74 | -22.8% | 2 | $0.34 |
+| AI+SPY (hold 10d, 1 pick) | $39.98, stopped 2022-06-14 | **$91.78** | -20.9% | 12 | $2.04 |
+| dip rule (live now, 5 x $9) | $39.58, stopped 2022-01-26 | $26.96 | -46.1% | 116 | $19.72 |
+
+Year by year without the kill switch, AI vs SPY: 2022 +0.1% vs -17.5%, 2023 +21.3% vs +23.2%,
+2024 +21.0% vs +20.0%, 2025 +15.5% vs +15.0%, 2026 (to Dec 2) +8.2% vs +8.0%.
+
+What it means:
+- **The AI's whole lead is 2 picks, both in 2022:** IDXX (June 13 to July 27, +12%, +$4.33) and
+  TER (October 13 to November 25, +34%, +$12.04). After that it held SPY for 4 years: the
+  calibration saw no skill in 2022 and 2024 (forecasts x0 for 2023 and 2025), and in 2024 and
+  2026 no forecast cleared the ~2.9% bar (4 orders' cost + the 1% margin). The small leads in
+  2024-2026 come from holding slightly more or less cash than "SPY bought once", not from picks.
+- 2 winning picks out of 2 is far too few to call skill: flipping a coin does that 1 time in 4.
+- With the 20% kill switch all three stop in 2022 and end near $40: the AI was no safer than SPY.
+- **The dip rule the live bot runs now** lost $23 of $50 in the first 3 months of 2022, $19.72 of
+  it in fees; then its positions fell under Binance's $5 minimum order and it could no longer buy.
+  With the kill switch it stops on 2022-01-26, after about 3 weeks.
+- Survivorship bias (today's stock list) still flatters both stock-picking bots.
 
 ## Risk guard (in `config.yaml` under `risk:`)
 
