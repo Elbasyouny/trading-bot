@@ -1,7 +1,7 @@
 """The trade-picker AI for the live bot ("AI+SPY"): set live.strategy: ai_spy in config.yaml.
 
 It runs the one setting that was tested once on the unseen years 2022-now (research_picker_final.py,
-README): the money waits in SPY (the S&P 500); the AI buys ONE stock only when it expects it to beat
+docs/DETAILS.md): the money waits in SPY (the S&P 500); the AI buys ONE stock only when it expects it to beat
 SPY over the next 10 trading days by more than 4 orders' fees plus 1%; it holds it 10 trading days,
 then keeps it only while it still expects it to beat SPY. Settings: ai_spy in config.yaml.
 

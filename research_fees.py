@@ -12,7 +12,7 @@ ONLY 2015-2021 (in-sample): the data is cut before config.yaml's out_of_sample_s
 2022-now years stay unseen for the final, honest test of whatever we build on this.
 
 Research only: positions over 25% need risk.max_position_pct raised, here and ONLY here. Your real
-risk limits don't change. Wide-universe results are too optimistic (survivorship bias, see README).
+risk limits don't change. Wide-universe results are too optimistic (survivorship bias, see docs/DETAILS.md).
 """
 from __future__ import annotations
 

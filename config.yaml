@@ -16,7 +16,7 @@ names:
   ETHUSDT: "Ethereum"
 
 start_date: "2015-01-01"
-out_of_sample_start: "2022-01-01"   # results after this date are the "honest" test (see README)
+out_of_sample_start: "2022-01-01"   # results after this date are the "honest" test (see docs/DETAILS.md)
 start_cash: 1000
 
 # ---------- Trading costs (Binance) ----------
@@ -61,7 +61,7 @@ daily:
 
 # ---------- AI+SPY: the trade-picker AI (picker_live.py; used when live.strategy: ai_spy) ----------
 # The one setting fixed in advance and tested once on the unseen years 2022-now (research_picker_final.py,
-# README). Don't tune it: changing it after seeing those years would make that test meaningless.
+# docs/DETAILS.md). Don't tune it: changing it after seeing those years would make that test meaningless.
 ai_spy:
   horizon: 10                 # hold a pick 10 trading days, then keep it only while the AI expects it to beat SPY
   slots: 1                    # at most 1 stock pick at a time

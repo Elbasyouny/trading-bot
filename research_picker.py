@@ -12,7 +12,7 @@ predicted gain beats the round-trip cost by 0% or 1% more. The best of these is 
 years; 2022-now is cut off before anything is loaded and stays unseen for the final test.
 
 Research only: positions over 25% need risk.max_position_pct raised, here and ONLY here.
-Wide-universe results are too optimistic (survivorship bias, see README).
+Wide-universe results are too optimistic (survivorship bias, see docs/DETAILS.md).
 """
 from __future__ import annotations
 
