@@ -165,13 +165,13 @@ initiative, and nobody turns live mode on for you.
    Anything else in your account is not the bot's and is never sold.
 3. The same strategy, engine and risk guard as the backtest and paper accounts decide.
    `live.strategy` picks the strategy:
-   - `daily` (now): decides **every trading day** with the dip-buying strategy over your 9
+   - `daily` (until 2026-12-04): decides **every trading day** with the dip-buying strategy over your 9
      symbols plus the ~500-stock pool. It first brings the pool's prices up to the decision day
      (a few minutes, once a day; a later run that day reuses them). It asks Binance for live prices
      only of the stocks it holds or is about to trade, and the plan says **why** for each order
      ("2-day RSI 0.3: a sharp dip" or "closed above its 5-day average: it bounced"). With $50 that's
      up to 5 positions of about $9, just over Binance's $5 minimum order.
-   - `daily` with **`check_every_hour: true`** (now): the same rule, checked **every hour** with the
+   - `daily` with **`check_every_hour: true`** (until 2026-12-04): the same rule, checked **every hour** with the
      price at that moment as "today" (the best version in "Research: checking every hour" below).
      Live prices for the ~500 stocks come from Yahoo's quote service (about 2 seconds for all of
      them); only prices from today's regular session count. If Yahoo doesn't answer, only the
@@ -181,7 +181,7 @@ initiative, and nobody turns live mode on for you.
      17:45 Kuwait every hour until 23:45. The hard limits count over the whole day: at most 10
      orders a day; the kill switch is checked every hour; falling 3% below the day's first check
      stops new buys for the rest of the day.
-   - `ai_spy`: the trade-picker AI ("AI+SPY", `picker_live.py`, see below). Decides **once a
+   - `ai_spy` (now, since 2026-12-04): the trade-picker AI ("AI+SPY", `picker_live.py`, see below). Decides **once a
      day**, at the first run after a US close; later runs that day do nothing.
    - `baseline` (weekly trend) or `llama` (the same plus Llama news).
 4. Sells first, then buys, all plain MARKET orders:

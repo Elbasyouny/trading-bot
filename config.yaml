@@ -83,8 +83,9 @@ live:
   capital_cap: 50             # USD. The most of your money the bot will ever have invested
   cash_asset: USDT            # stablecoin that pays for crypto (BTCUSDT, ETHUSDT)
   stock_cash_asset: USDC      # stablecoin that pays for stocks: Binance refused USDT (error 486201, 2026-11-27)
-  strategy: daily             # daily (dip buying, decides every trading day), ai_spy (the trade-picker AI, see
-                              # ai_spy: above; decides once a day), baseline (weekly trend) or llama
+  strategy: ai_spy            # ai_spy (the trade-picker AI, see ai_spy: above; decides once a day; switched on by
+                              # your instruction 2026-12-04), daily (dip buying, decides every trading day),
+                              # baseline (weekly trend) or llama
   check_every_hour: true      # daily strategy: check the rule every hour with the price right now (research_hourly.py)
 
 # ---------- Paper trading (fake money, real prices) ----------
