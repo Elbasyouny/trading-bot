@@ -59,6 +59,18 @@ daily:
   invested: 0.90              # 90% of the money split between the slots: 18% each
   wide_universe: true         # also the ~500 most traded Binance stocks in data/universe/pool.json
 
+# ---------- AI+SPY: the trade-picker AI (picker_live.py; used when live.strategy: ai_spy) ----------
+# The one setting fixed in advance and tested once on the unseen years 2022-now (research_picker_final.py,
+# README). Don't tune it: changing it after seeing those years would make that test meaningless.
+ai_spy:
+  horizon: 10                 # hold a pick 10 trading days, then keep it only while the AI expects it to beat SPY
+  slots: 1                    # at most 1 stock pick at a time
+  margin: 0.01                # a pick must beat SPY by 4 orders' fees + 1% more
+  invested: 0.90              # 90% of the bot's money in SPY or the pick, 10% cash
+  max_position_pct: 0.91      # HARD LIMIT for this mode only: SPY or the one pick may be up to 91% of the bot's
+                              # money (as tested). risk.max_position_pct (25%) stays for every other strategy; the
+                              # kill switch and the other limits in risk: apply to this mode too. Chosen 2026-12-04.
+
 # ---------- Llama news analyst (runs locally through Ollama) ----------
 llm:
   model: "llama3.1:8b"
@@ -71,7 +83,8 @@ live:
   capital_cap: 50             # USD. The most of your money the bot will ever have invested
   cash_asset: USDT            # stablecoin that pays for crypto (BTCUSDT, ETHUSDT)
   stock_cash_asset: USDC      # stablecoin that pays for stocks: Binance refused USDT (error 486201, 2026-11-27)
-  strategy: daily             # daily (dip buying, decides every trading day), baseline (weekly trend) or llama
+  strategy: daily             # daily (dip buying, decides every trading day), ai_spy (the trade-picker AI, see
+                              # ai_spy: above; decides once a day), baseline (weekly trend) or llama
   check_every_hour: true      # daily strategy: check the rule every hour with the price right now (research_hourly.py)
 
 # ---------- Paper trading (fake money, real prices) ----------

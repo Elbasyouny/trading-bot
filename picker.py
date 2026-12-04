@@ -39,6 +39,7 @@ FEATURES = [
 MODEL_SETTINGS = dict(max_iter=300, learning_rate=0.05, max_leaf_nodes=15, min_samples_leaf=1000,
                       l2_regularization=1.0, early_stopping=False, random_state=0)
 LABEL_CLIP = 0.30          # a +80% takeover jump teaches little: training labels are capped at +-30%
+Z_CLIP = 3.0               # version 2 labels are in risk units: capped at 3 typical moves either way
 
 
 def rsi_all(closes: pd.DataFrame, days: int) -> pd.DataFrame:

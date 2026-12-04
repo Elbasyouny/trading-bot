@@ -67,6 +67,7 @@ Results go to `results/`: `report.txt` (scorecard), `equity.png` (chart),
 | `research_picker_spy.py` | Research only: version 2 of the picker: learns gains over SPY per unit of risk, calm stocks only, money parked in SPY. Writes `results/picker_spy/` |
 | `research_picker_choose.py` | Research only: calibrates version 2's forecasts year by year and chooses one setting by a rule fixed in advance (or "hold SPY"). Writes `results/picker_choose/` |
 | `research_picker_final.py` | Research only: the one-time test of the chosen AI+SPY setting on the unseen years 2022-now, against SPY bought once and the live dip rule. Writes `results/picker_final/` |
+| `picker_live.py` | The trade-picker AI for live trading (`live.strategy: ai_spy`): trains the year's model like the one-time test did, forecasts today's stocks, and runs the tested AI+SPY rule |
 | `risk.py` | The risk guard: hard limits the strategy and the AI can never override, plus the kill switch |
 | `engine.py` | Processes one trading day: fill yesterday's orders at today's open, value at the close, decide tomorrow's orders. Shared by the backtest and the paper trader |
 | `backtest.py` | Replays history day by day through `engine.py` |
@@ -180,6 +181,8 @@ initiative, and nobody turns live mode on for you.
      17:45 Kuwait every hour until 23:45. The hard limits count over the whole day: at most 10
      orders a day; the kill switch is checked every hour; falling 3% below the day's first check
      stops new buys for the rest of the day.
+   - `ai_spy`: the trade-picker AI ("AI+SPY", `picker_live.py`, see below). Decides **once a
+     day**, at the first run after a US close; later runs that day do nothing.
    - `baseline` (weekly trend) or `llama` (the same plus Llama news).
 4. Sells first, then buys, all plain MARKET orders:
    - **Crypto:** Binance spot. Buys are for a USDT amount, sells for a coin quantity.
@@ -242,6 +245,39 @@ code follows Binance's published API specification and is unit-tested, but the f
 order is its first real test. In particular, holdings should appear in your wallet as `EQ_<ticker>`
 (per the docs); `live_check.bat` will show whether they do. Start with a small cap and watch the
 first runs.
+
+### The trade-picker AI live (`live.strategy: ai_spy`, `picker_live.py`)
+
+It trades the one setting tested once on 2022-now ("Research: the one-time test" below), with the
+settings in `ai_spy:` in `config.yaml`. Each trading day, at the first run after a US close:
+
+1. **The year's model, made exactly like the test made it.** The first time it decides a day of
+   year Y, it trains on every calm stock-day whose 10-day outcome was known before Y began, and
+   calibrates its forecasts on year Y-1 (a helper model trained before Y-1 predicts Y-1). That
+   takes about a minute, once a year; the model is saved in `live/ai_spy/` (with a `.json` of its
+   facts) and reused all year. The pool's prices are brought up to the decision day first.
+2. **A forecast for each stock it may pick** (the ~500-stock pool, $5+, typical daily move 3% or
+   less): how much more than SPY it should make over the next 10 trading days.
+3. **SPY or one pick.** 90% of the bot's money waits in SPY. It buys ONE stock only if its forecast
+   beats SPY by more than 4 orders' fees plus 1% (about 2.9% at $50), holds it 10 trading days,
+   then keeps it only while the AI still expects it to beat SPY; otherwise the money goes back to
+   SPY. The plan shows the model's facts, the best 3 forecasts and the bar, and says why for
+   each order. The day each holding was bought is saved in `live/state.json` (`ai_entry`).
+
+**Limits:** `ai_spy.max_position_pct: 0.91` lets SPY or the one pick be up to 91% of the bot's
+money in this mode only (as tested; chosen 2026-12-04). Every other risk limit is the same as for
+the other strategies, **including the 20% kill switch**: in the test it would have sold
+everything in June 2022 at about $40 and stopped, as it would have for SPY bought once.
+
+**Switching from the dip rule:** the stocks the dip rule holds count as bought on the first
+AI+SPY day: held 10 trading days, then kept only while the AI expects them to beat SPY. Until
+they're sold there's no new pick and the leftover cash stays cash. If the dip rule already ran
+that day, the AI starts with the next session.
+
+**Try it first, without changing anything:** `python live_trade.py --strategy ai_spy` is a dry
+run of the AI on your real balances (it sends nothing and refuses to combine with `--live`). To
+switch, set `live.strategy: ai_spy` in `config.yaml` yourself; the schedule and arming stay as
+they are. To switch back: `live.strategy: daily`.
 
 ## How to read the report
 
@@ -491,7 +527,7 @@ can't be sold except by the kill switch.
 
 ## Tests
 
-`python -m pytest` runs 173 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
+`python -m pytest` runs 185 tests (no internet, Ollama or Binance needed). The engine and risk guard tests check:
 
 - **No lookahead:** the strategy only ever sees prices up to the decision day;
   replacing all prices after a day with random numbers changes nothing up to that
@@ -516,6 +552,15 @@ in units of the stock's typical move; money waits in SPY, a pick must beat SPY b
 orders' cost, and SPY isn't traded while the picks stay the same. Calibration shrinks
 over-confident forecasts to their real size, uses each day's top picks, caps huge outliers, and
 never flips or stretches a forecast.
+
+The live AI+SPY tests check: it uses exactly the setting tested once (10 days, 1 pick, 1% margin,
+90% invested); only this mode may hold 91% in one symbol, and the kill switch and every other limit
+are unchanged; the year's model learns only from outcomes known before that year and is calibrated
+on the year before; it is trained once a year and reused (again if scikit-learn changes); only calm
+$5+ stocks get a forecast; money waits in SPY until a forecast clears the bar; a pick is held 10
+trading days across separate runs, then the money goes back to SPY; stocks bought before the switch
+are judged like picks bought that day; the kill switch sells everything without asking the AI;
+missing prices stop the run; it decides once a day; and `--strategy` works for dry runs only.
 
 The paper trading tests check: when a day counts as finished (winter and summer time);
 catching up 40 days in one run gives exactly the same accounts as 40 daily runs, and the

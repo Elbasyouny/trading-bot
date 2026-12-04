@@ -25,7 +25,7 @@ import pandas as pd
 import yaml
 
 from backtest import Costs, run_backtest
-from picker import (FEATURES, SpyParkedPicker, calm, excess_return, feature_frames, fit, load_wide, predict,
+from picker import (FEATURES, Z_CLIP, SpyParkedPicker, calm, excess_return, feature_frames, fit, load_wide, predict,
                     risk_units, round_trip_hurdle, to_rows, train_rows_before)
 from research_daily import round_trips, summarize
 from research_picker import limits_for, quality, say
@@ -38,7 +38,6 @@ TEST_YEARS = [2018, 2019, 2020, 2021]
 HORIZONS = [10, 20, 40]
 SLOTS = [1, 2]
 MARGINS = [0.0, 0.01]
-Z_CLIP = 3.0               # labels in risk units: capped at 3 typical moves either way
 
 
 def main() -> int:

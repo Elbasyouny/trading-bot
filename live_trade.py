@@ -1,11 +1,16 @@
 """Live trading with your real Binance account. Nothing real happens unless YOU start it.
 
   python live_trade.py              DRY RUN: shows what the bot would do now. Sends no orders.
+  python live_trade.py --strategy ai_spy   the same DRY RUN for another strategy (config.yaml is not changed).
   python live_trade.py --check      read-only test of your API key: its permissions and your balances.
   python live_trade.py --testnet    buys and sells a little crypto on the Binance spot TESTNET (fake money).
   python live_trade.py --live       REAL orders: shows the plan, then asks you to type a confirmation.
   python live_trade.py --arm        let scheduled runs (--live --scheduled) trade without typing each time.
   python live_trade.py --disarm     take that permission back.
+
+With live.strategy: ai_spy, the trade-picker AI decides instead (picker_live.py): money waits in SPY,
+and it buys one stock only when it expects it to beat SPY by more than the fees plus 1%. It decides
+once per trading day (the first run after a US close); later runs that day do nothing.
 
 With live.check_every_hour: true (daily strategy), the same rule is checked EVERY HOUR with the
 price at that moment (Yahoo's live quotes for the ~500 stocks), so it can buy a dip the day it
@@ -307,6 +312,16 @@ def reconcile(ledger: dict, wallet_qty: dict) -> dict:
     return out
 
 
+def live_limits(cfg: dict) -> RiskLimits:
+    """The risk guard's hard limits. AI+SPY mode (live.strategy: ai_spy) has its own most-in-one-symbol
+    limit (ai_spy.max_position_pct: SPY or its one pick); every other limit, the kill switch
+    included, is risk: in config.yaml, the same for every strategy."""
+    risk = dict(cfg["risk"])
+    if cfg["live"].get("strategy") == "ai_spy":
+        risk["max_position_pct"] = float(cfg["ai_spy"]["max_position_pct"])
+    return RiskLimits(**risk)
+
+
 def rebalance_due(market: Market, last: str | None, day, every: int) -> bool:
     if not last:
         return True
@@ -437,12 +452,13 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
     crypto, stocks = list(cfg["crypto"]), list(cfg["stocks"])
     lc, sc = cfg["live"], cfg["strategy"]
     daily = lc.get("strategy") == "daily"
+    ai = lc.get("strategy") == "ai_spy"                   # the trade-picker AI (picker_live.py), once a day
     hourly = daily and bool(lc.get("check_every_hour"))
     core = stocks + crypto
-    universe = core + ([s for s in pool.symbols if s not in core] if (daily and pool is not None) else [])
-    every = 1 if daily else sc["rebalance_every"]
+    universe = core + ([s for s in pool.symbols if s not in core] if ((daily or ai) and pool is not None) else [])
+    every = 1 if (daily or ai) else sc["rebalance_every"]
     cap = float(lc["capital_cap"])
-    lim = RiskLimits(**cfg["risk"])
+    lim = live_limits(cfg)
     if not 0 < cap <= lim.max_order_value * lim.max_orders_per_day:
         raise StopLive(f"live.capital_cap must be a positive dollar amount (it is {cap}).")
     save = save or (lambda s: None)
@@ -514,7 +530,7 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
         if hourly:
             state.update(guard_day=today, day_start_equity=equity, frozen_day=today if guard.buys_frozen else None)
     rebalance = hourly or rebalance_due(market, state.get("last_rebalance_day"), day, every)
-    reasons = {}
+    reasons, ai_lines, ai_entries = {}, [], None
     if guard.killed:
         orders = guard.filter_orders(day, [Order(s, -q, prices[s]) for s, q in positions.items() if q > 0])
     elif rebalance:
@@ -528,6 +544,14 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
             strategy = make_daily_strategy(cfg, pool.eligible.loc[:day] if pool is not None else None)
         elif daily:
             strategy = make_daily_strategy(cfg, pool.eligible if pool is not None else None)
+        elif ai:
+            import picker_live
+            try:
+                forecasts, info = picker_live.forecasts_for(cfg, day, log=log.info)
+            except picker_live.NotReady as e:
+                raise StopLive(str(e)) from e
+            strategy = picker_live.make_strategy(cfg, market.closes.index, day, forecasts,
+                                                 state.get("ai_entry") or {}, equity, universe)
         else:
             strategy = make_strategy(cfg, llama=lc.get("strategy") == "llama")
             if lc.get("strategy") == "llama":
@@ -538,6 +562,10 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
         if daily:
             reasons = {o.symbol: strategy.reason(closes_hist, o.symbol, o.is_buy)
                        for o in orders if o.symbol in closes_hist.columns}
+        elif ai:
+            reasons = picker_live.reasons(strategy, forecasts, orders)
+            ai_lines = picker_live.summary(info, forecasts, strategy)
+            ai_entries = picker_live.entries_after(strategy)
     else:
         orders = []
     if not broker.has_stocks:                                         # testnet: crypto only
@@ -554,6 +582,7 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
                if pool is not None else len(universe))
         lines.append(f"  Daily strategy: looked at {n_stocks} stocks and {len(crypto)} crypto; {int(may)} of them "
                      f"may be bought ($1+ and $10 million+ traded a day).")
+    lines += ai_lines
     if hourly:
         priced = int(now_row.notna().sum())
         lines.append(f"  Every-hour check at {now_ny:%H:%M} New York: {priced} of {len(universe)} have a price "
@@ -569,7 +598,8 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
             lines.append(f"             why: {reasons[o.symbol]}")
     if rebalance and not orders and not guard.killed:
         lines.append("  No stock in an uptrend fell enough to buy, and nothing held has bounced yet: no orders."
-                     if daily else "  Rebalance day, but nothing needs to change.")
+                     if daily else "  No forecast clears the bar and no pick has reached its days yet: no orders."
+                     if ai else "  Rebalance day, but nothing needs to change.")
     text = "\n".join(lines)
     result = {"status": "plan", "day": dstr, "orders": orders, "fills": [], "text": text, "equity": equity}
     if not execute:
@@ -579,9 +609,13 @@ def run_cycle(cfg: dict, market: Market, now_utc: datetime, broker, state: dict 
         raise StopLive("Not confirmed. Nothing was sent.")
     state["guard"] = guard.state()
     state["positions"] = positions
+    if ai_entries is not None:           # saved before the orders go out: state is saved after every fill
+        state["ai_entry"] = ai_entries
     counted = state.get("orders_today") or {}
     already = counted.get("n", 0) if counted.get("day") == today else 0     # the 10-a-day limit is per DAY
     fills = execute_orders(orders, broker, snap, state, cap, lim, set(crypto), save, already_sent=already)
+    if ai_entries is not None:           # forget picks that were sold or never filled
+        state["ai_entry"] = {s: d for s, d in ai_entries.items() if state["positions"].get(s, 0.0) > 0}
     state["orders_today"] = {"day": today, "n": already + len(fills)}
     state["last_decision_day"] = dstr
     if hourly:
@@ -847,10 +881,18 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--arm", action="store_true", help="allow scheduled --live --scheduled runs")
     mode.add_argument("--disarm", action="store_true")
     ap.add_argument("--scheduled", action="store_true", help="with --live: no typing (needs --arm first)")
+    ap.add_argument("--strategy", choices=["daily", "ai_spy", "baseline", "llama"],
+                    help="DRY RUN only: show what this strategy would do now (config.yaml is not changed)")
     args = ap.parse_args(argv)
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     env = load_env(ENV_FILE)
     setup_logging(LIVE_DIR)
+    if args.strategy:
+        if args.live or args.arm or args.disarm or args.check or args.testnet:
+            log.warning("--strategy only works for a dry run. To trade with a strategy, set live.strategy in "
+                        "config.yaml yourself.")
+            return 2
+        cfg["live"]["strategy"] = args.strategy
 
     if args.disarm:
         (LIVE_DIR / "armed.json").unlink(missing_ok=True)
@@ -867,6 +909,7 @@ def main(argv: list[str] | None = None) -> int:
 
         stocks, crypto, bench = cfg["stocks"], cfg["crypto"], cfg["benchmark"]
         daily = cfg["live"].get("strategy") == "daily"
+        ai = cfg["live"].get("strategy") == "ai_spy"          # needs the stock pool too
         log.info(f"===== Live trader: {'LIVE' if args.live else 'DRY RUN (nothing is sent)'}, "
                  f"{cfg['live'].get('strategy')} strategy =====")
         client = make_client(env, False, LIVE_DIR)
@@ -881,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
         market = load_market(stocks + ([bench] if bench not in stocks else []), crypto, cfg["start_date"], refresh=True)
         now = datetime.now(timezone.utc)
         pool = None
-        if daily and cfg.get("daily", {}).get("wide_universe", True):
+        if ai or (daily and cfg.get("daily", {}).get("wide_universe", True)):
             day = latest_finished_day(market, now, bool(crypto))
             if day is not None:
                 market, pool = add_pool(cfg, market, day)
